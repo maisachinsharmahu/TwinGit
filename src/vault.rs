@@ -4,9 +4,9 @@
 use crate::error::fail;
 use crate::{folder::Folder, Result};
 use rustic_core::{
-    BackupOptions, CheckOptions, ConfigOptions, Credentials, KeyOptions, LocalDestination,
-    LsOptions, OpenStatus, PathList, ReadSubsetOption, Repository, RepositoryBackends,
-    RepositoryOptions, RestoreOptions, SnapshotOptions, WriteBackend,
+    last_modified_node, BackupOptions, CheckOptions, ConfigOptions, Credentials, KeyOptions,
+    LocalDestination, LsOptions, OpenStatus, PathList, ReadSubsetOption, Repository,
+    RepositoryBackends, RepositoryOptions, RestoreOptions, SnapshotOptions, WriteBackend,
 };
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ pub struct Day {
     pub bytes: u64,
     /// What this day added, after packing.
     pub added: u64,
+    /// Stands for the content: the same in every place.
+    pub tree: String,
 }
 
 impl Vault {
@@ -105,6 +107,46 @@ impl Vault {
         Ok(day(&snap))
     }
 
+    /// Adds a day that is made of the day `base` and the news in `from`. The
+    /// old part is neither here nor sent again. `parts` are steps on the way
+    /// to this day, which nobody needs after it.
+    pub fn add(&self, from: &Path, base: Option<&str>, parts: &[String]) -> Result<Day> {
+        let mut new = self.save(from)?;
+        let mut old = parts.to_vec();
+        if let Some(base) = base {
+            let repo = self.open()?.to_indexed()?;
+            let two = repo.get_snapshots(&[base, &new.id])?;
+            let mut s = SnapshotOptions::default();
+            s.label = Some(GITHUB.into());
+            s.host = Some("TwinGit".into());
+            s.command = Some("twingit".into());
+            // The same file in both: the one that was written later.
+            let snap = repo.merge_snapshots(&two, &last_modified_node, s.to_snapshot()?)?;
+            old.push(std::mem::replace(&mut new, day(&snap)).id);
+        }
+        if !old.is_empty() {
+            let repo = self.open()?;
+            let old: Vec<&str> = old.iter().map(String::as_str).collect();
+            let ids: Vec<_> = repo.get_snapshots(&old)?.iter().map(|s| s.id).collect();
+            // One day too many in the list harms nobody.
+            let _ = repo.delete_snapshots(&ids);
+        }
+        Ok(new)
+    }
+
+    /// Brings the days that `to` does not have over from here.
+    pub fn copy(&self, to: &Vault) -> Result<()> {
+        let there: Vec<String> = to.days()?.into_iter().map(|d| d.tree).collect();
+        let from = self.open()?;
+        let mut all = from.get_all_snapshots()?;
+        all.retain(|s| s.label == GITHUB && !there.iter().any(|t| *t == day(s).tree));
+        if all.is_empty() {
+            return Ok(());
+        }
+        let from = from.to_indexed()?;
+        Ok(from.copy(&to.open()?.to_indexed_ids()?, all.iter())?)
+    }
+
     pub fn days(&self) -> Result<Vec<Day>> {
         let mut all = self.open()?.get_all_snapshots()?;
         all.sort_by_key(|s| s.time.timestamp());
@@ -161,5 +203,6 @@ fn day(s: &rustic_core::repofile::SnapshotFile) -> Day {
         files: n.map_or(0, |n| n.total_files_processed),
         bytes: n.map_or(0, |n| n.total_bytes_processed),
         added: n.map_or(0, |n| n.data_added_packed),
+        tree: s.tree.to_hex().as_str().into(),
     }
 }

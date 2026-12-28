@@ -116,9 +116,7 @@ function needs() {
   const te = s.twin?.health?.error;
   if (te) add(`Second copy on GitHub: ${te}`, /sign[- ]in/i.test(te) ? "Sign in" : "Try again", /sign[- ]in/i.test(te) ? twinPage : run);
   const bad = s.repos.filter(r => r.error && active(r));
-  const tight = bad.filter(r => r.error.startsWith("Too little space"));
-  if (tight.length) add(`${many(tight.length, "repository does", "repositories do")} not fit on the disk with the working copies.`, "Choose a disk", moveShelf);
-  else if (bad.length) add(bad.length === 1 ? `${bad[0].name}: ${bad[0].error}` : `${many(bad.length, "repository", "repositories")} could not be copied.`, "Show", () => { app.only = "bad"; go("repos"); });
+  if (bad.length) add(bad.length === 1 ? `${bad[0].name}: ${bad[0].error}` : `${many(bad.length, "repository", "repositories")} could not be copied.`, "Show", () => { app.only = "bad"; go("repos"); });
   if (s.last && s.now - s.last > { hour: 1, day: 3, week: 10, month: 35 }[s.when.every] * day && !all.length) add(`The last backup is from ${ago(s.last)}.`, "Back up now", run);
   if (!s.keyNoted) add("Your recovery key is only on this Mac. Without it nobody can open the backup.", "Save it", showKey);
   if (!s.daily) add("Backups do not run by themselves yet.", "Choose a time", () => go("settings"), true);
@@ -311,7 +309,7 @@ function map(wide) {
   const pick = (on, name) => h(`button${app.whose === on ? ".on" : ""}`, { onclick: () => { app.whose = on; app.fresh = true; draw(); } }, name);
   return h("section.card.pad", {},
     h("div.head", {}, h("h2.grow", {}, !app.map ? "Reading your commits" : `${many(total, "commit")} in ${year}`), h("div.pick", {}, pick(0, "Mine"), pick(1, "Everyone"))),
-    h("div.map", {}, h("div", {}, grid, h("div.legend", {}, h("span.grow", {}, app.s.accounts.length > 1 ? "All accounts together, from your own copies" : "From your own copies"), "Less", [0, 1, 2, 3, 4].map(i => h("i", { style: `background:var(--c${i})` })), "More")),
+    h("div.map", {}, h("div", {}, grid, h("div.legend", {}, h("span.grow", {}, app.s.accounts.length > 1 ? "All accounts together, from your own backup" : "From your own copies"), "Less", [0, 1, 2, 3, 4].map(i => h("i", { style: `background:var(--c${i})` })), "More")),
       h("div.years", {}, years.map(y => h(`button${y === year ? ".on" : ""}`, { onclick: () => { app.year = y; app.fresh = true; draw(); } }, String(y))))));
 }
 let bubble = null;
@@ -488,8 +486,7 @@ function settings() {
         s.twin ? h("div.line", {}, h("span", { style: "width:38px;display:grid;place-items:center" }, hub(32)), h("div.grow.cut", {}, h("b", { style: "font-weight:600" }, "Another GitHub"), h("small.cut", {}, `${s.twin.login}, private copies of your code`), state(s.twin.health)),
           h("button.quiet", { onclick: () => sure(`Stop copying to ${s.twin.login}?`, "The copies that are there stay.", "Stop", () => change("forget-twin")) }, "Remove")) : ""),
       h("section.card.pad", {}, h("div.head", { style: "margin:0" }, pic("clock", 40), h("h2", {}, "When it runs")), times()),
-      h("section.card.pad", {}, h("div.line", { style: "padding-top:0" }, pic("key", 44), h("div.grow", {}, h("h2", {}, "Recovery key"), h("small", {}, "Opens your backup on any Mac, even without TwinGit.")), h("button.may", { onclick: showKey }, "Show")),
-        h("div.line", { style: "padding-bottom:0" }, h("span", { style: "width:44px;display:grid;place-items:center" }, pic("disk", 40)), h("div.grow.cut", {}, h("h2", {}, "Working copies"), h("small.cut", { title: s.shelf }, s.shelf)), h("button.may", { onclick: moveShelf }, "Move"))))));
+      h("section.card.pad", {}, h("div.line", { style: "padding-top:0" }, pic("key", 44), h("div.grow", {}, h("h2", {}, "Recovery key"), h("small", {}, "Opens your backup on any Mac, even without TwinGit.")), h("button.may", { onclick: showKey }, "Show"))))));
 }
 /** Hourly, daily, weekly, monthly or by hand, and at what time. */
 function times() {
@@ -655,21 +652,10 @@ function keyParts(k) {
     app.s.keyNoted ? h("button.word", { onclick: close }, "Close") : h("button.word", { onclick: check }, "I have noted it"))];
 }
 const check = () => ask("One check", "Type the last four letters of the key, from where you saved it.", "XXXX", "Done", async t => { const s = await app.call("key-noted", { last: t }); close(); load(s); });
-const gb = n => `${(n / 1e9).toFixed(1)} GB`;
 function stepRun() {
   if (app.busy) return [h("h2.cut", { id: "now" }), h("p", {}, "The first copy takes longest. Later only changes are fetched."), h("div.track", {}, h("i")), h("div.foot", {}, h("button.may", { onclick: () => app.call("stop") }, "Stop"))];
-  // Looked at before the start: half a copy because of a full disk helps nobody.
-  if (app.room === undefined) {
-    app.room = null;
-    app.call("need").then(r => { app.room = r; draw(); }, () => {});
-  }
-  const r = app.room, tight = r && r.need > r.free;
-  return [h("h2", {}, ""), h("p", {}, "It starts by itself, does its work and closes."), times(),
-    r ? h(`p.room${tight ? ".tight" : ""}`, {}, tight ? `Your repositories need about ${gb(r.need)} for the working copies, and there is room for ${gb(r.free)}. Choose another disk for them.` : `The working copies need about ${gb(r.need)}. There is room for them.`) : "",
-    h("div.foot", {}, tight ? [h("button.do.large", { onclick: moveShelf }, "Choose a disk"), h("button.word", { onclick: run }, "Start anyway")] : h("button.do.large", { onclick: run }, "Make the first copy"))];
-}
-function moveShelf() {
-  app.call("shelf").then(s => { app.room = undefined; load(s); }, tell);
+  return [h("h2", {}, ""), h("p", {}, "It starts by itself, does its work and closes. Every day only what is new goes into your backup. No copy of your code stays on this Mac."), times(),
+    h("div.foot", {}, h("button.do.large", { onclick: run }, "Make the first copy"))];
 }
 
 /* Dialogs */

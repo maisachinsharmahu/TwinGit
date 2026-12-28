@@ -227,7 +227,7 @@ fn text(v: &Value, k: &str) -> String {
 
 fn everything(home: &Path) -> Result<Value> {
     let (set, state) = (Settings::read(home)?, State::read(home));
-    let index = Shelf(set.shelf(home)).index()?;
+    let index = Shelf(crate::run::known(home)).index()?;
     let repos: Vec<_> = index
         .0
         .values()
@@ -269,7 +269,7 @@ fn everything(home: &Path) -> Result<Value> {
         "places": places, "twin": twin, "accounts": accounts, "folders": set.folders, "found": state.found,
         "rescues": state.rescues, "daily": set.daily, "when": set.when,
         "next": set.when.moments(now(), &TimeZone::system()).1, "keyNoted": set.key_noted,
-        "running": RUNNING.load(SeqCst) || crate::run::busy(home), "shelf": set.shelf(home),
+        "running": RUNNING.load(SeqCst) || crate::run::busy(home),
         "github": signin::client().is_some(), "google": google::client().is_some(),
         "git": Path::new("/Library/Developer/CommandLineTools/usr/bin/git").exists()
             || Path::new("/Applications/Xcode.app").exists(),
@@ -433,11 +433,7 @@ fn command(v: &Value) -> Result<Value> {
 
         // Accounts
         "map" => crate::story::map(&home, &Settings::read(&home)?),
-        "commits" => crate::story::commits(
-            &home,
-            &Settings::read(&home)?,
-            v["repo"].as_u64().unwrap_or(0),
-        ),
+        "commits" => crate::story::commits(&home, v["repo"].as_u64().unwrap_or(0)),
         "gh" => {
             let gh = gh::find(&home);
             Ok(json!({ "found": gh.is_some(),
@@ -635,20 +631,6 @@ fn command(v: &Value) -> Result<Value> {
                     s.folders.push(p.clone());
                 }
             }),
-        },
-        "need" => {
-            let (need, free) = crate::run::need(&home, &keychain::get, &AtomicBool::new(false))?;
-            Ok(json!({ "need": need, "free": free }))
-        }
-        "shelf" => match choose(
-            "Keep them here",
-            "Choose a disk for the working copies. They are not encrypted, so choose one that is yours.",
-        ) {
-            None => everything(&home),
-            Some(p) => {
-                crate::run::move_shelf(&home, &p.join("TwinGit working copies"))?;
-                everything(&home)
-            }
         },
         "forget-folder" => change(&|s| {
             s.folders

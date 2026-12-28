@@ -113,7 +113,7 @@ fn from_the_first_day_to_the_ban() {
         .values()
         .map(|d| d[1].as_u64().unwrap())
         .sum();
-    let log = crate::story::commits(&l.home(), &set, 1).unwrap();
+    let log = crate::story::commits(&l.home(), 1).unwrap();
     assert!(all > 0 && log["commits"].as_array().unwrap().len() as u64 == all);
     assert!(!log["commits"][0]["at"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -145,7 +145,7 @@ fn from_the_first_day_to_the_ban() {
     // One repository is broken: the other goes on, and the fault is shown.
     fs::rename(&app, l.t.0.join("away")).unwrap();
     let s = l.go().unwrap();
-    let index = Shelf(l.home().join("copies")).index().unwrap();
+    let index = Shelf(l.home().join("known")).index().unwrap();
     assert!(
         index.0[&1]
             .error
@@ -163,7 +163,7 @@ fn from_the_first_day_to_the_ban() {
         Some(crate::github::SUSPENDED)
     );
     assert!(s.accounts["asha"].good > 0);
-    let index = Shelf(l.home().join("copies")).index().unwrap();
+    let index = Shelf(l.home().join("known")).index().unwrap();
     assert!(index.0.values().all(|e| e.gone.is_none()));
     // Everything out of the vault, on another Mac.
     let day = l.vault().days().unwrap().pop().unwrap();
@@ -388,18 +388,23 @@ fn real_github() {
         url,
         token: None,
     };
-    let c = m(r.url.clone()).update("1").unwrap();
+    let full = t.0.join("full.git");
+    let c = m(r.url.clone()).bring(&full, "1", &NO).unwrap();
     assert!(c.changed && c.rescued.is_empty());
-    assert!(!m(r.url.clone()).update("2").unwrap().changed);
-    m(String::new()).check().unwrap();
+    assert!(!m(r.url.clone()).bring(&full, "2", &NO).unwrap().changed);
+    let whole = crate::mirror::Mirror {
+        dir: full.clone(),
+        ..m(String::new())
+    };
+    whole.check().unwrap();
     assert!(m(String::new()).names().unwrap().contains("refs/pull/"));
     let gone = m("https://github.com/octocat/there-is-no-such-repository.git".into());
-    println!("missing: {}", gone.update("3").unwrap_err());
+    println!("missing: {}", gone.bring(&full, "3", &NO).unwrap_err());
     let wrong = crate::mirror::Mirror {
         token: Some("wrong".into()),
         ..m(r.url.clone())
     };
-    println!("wrong token: {}", wrong.update("4").unwrap_err());
+    println!("wrong token: {}", wrong.bring(&full, "4", &NO).unwrap_err());
     let bad = crate::github::GitHub::new(Some("wrong".into()), &NO);
     assert_eq!(bad.me().unwrap_err().0, crate::github::SIGN_IN);
 }
@@ -460,7 +465,7 @@ fn real_account() {
             }
         };
         let s = crate::run::round(&home, &secrets, &NO, &say).unwrap();
-        let i = Shelf(home.join("copies")).index().unwrap();
+        let i = Shelf(home.join("known")).index().unwrap();
         let good = i.0.values().filter(|e| e.good > 0).count();
         println!(
             "round {turn}: {good} good, {} proved, {} s",
@@ -483,7 +488,7 @@ fn real_account() {
     v.check(100).unwrap();
     println!("the vault is whole");
     // Every branch and tag, asked from GitHub by another way than ours.
-    let i = Shelf(home.join("copies")).index().unwrap();
+    let i = Shelf(home.join("known")).index().unwrap();
     let (mut same, mut refs, mut other) = (0, 0, vec![]);
     for e in i.0.values().filter(|e| e.good > 0) {
         let lines = |args: &[&str]| {
@@ -503,7 +508,7 @@ fn real_account() {
         };
         let url = format!("https://github.com/{}/{}.git", e.repo.owner, e.repo.name);
         let there = lines(&["ls-remote", "--heads", "--tags", &url]);
-        let dir = home.join("copies").join(&e.path).join("code.git");
+        let dir = home.join("known").join(&e.path).join("code.git");
         let here = lines(&[
             "--git-dir",
             dir.to_str().unwrap(),
@@ -531,38 +536,143 @@ fn a_face_from_github() {
     assert!(crate::github::face("https://example.com/octocat.png").is_none());
 }
 
-/// The working copies go to another disk, whole or not at all.
+/// Nothing of the code stays here, whatever happens on the way.
 #[test]
-fn the_working_copies_move() {
-    use crate::settings::{Place, Settings};
-    let t = Temp::new("move");
-    let (home, to) = (t.0.join("home"), t.0.join("disk/TwinGit working copies"));
-    let vault = t.0.join("vault");
-    let mut set = Settings {
-        places: vec![Place::Folder {
-            path: vault.clone(),
-        }],
-        ..Default::default()
+fn the_files_are_only_in_the_vault() {
+    let l = Life::new("only-vault");
+    let app = l.make(1, "app");
+    l.make(2, "site");
+    l.go().unwrap();
+    let left = || {
+        let mut n = vec![];
+        for id in ["app", "site"] {
+            let d = l
+                .home()
+                .join("known/github.com/asha")
+                .join(id)
+                .join("code.git");
+            let all = git(
+                &d,
+                &[
+                    "cat-file",
+                    "--batch-all-objects",
+                    "--batch-check=%(objecttype)",
+                ],
+            );
+            n.extend(all.lines().map(str::to_string));
+        }
+        assert!(!l.home().join("news").exists() && !l.home().join("copies").exists());
+        n
     };
-    set.keep(&home).unwrap();
-    std::fs::create_dir_all(home.join("copies/a")).unwrap();
-    std::fs::write(home.join("copies/a/f"), "f").unwrap();
-    assert!(crate::run::move_shelf(&home, &vault.join("in")).is_err());
-    assert!(crate::run::move_shelf(&home, &home.join("copies/a/in")).is_err());
-    std::fs::create_dir_all(t.0.join("used/x")).unwrap();
-    assert!(crate::run::move_shelf(&home, &t.0.join("used")).is_err());
-    assert!(home.join("copies/a/f").exists());
-    crate::run::move_shelf(&home, &to).unwrap();
-    assert_eq!(std::fs::read(to.join("a/f")).unwrap(), b"f");
-    assert!(!home.join("copies").exists());
-    set = Settings::read(&home).unwrap();
-    assert_eq!(set.shelf(&home), to);
-    // The disk is away: said, and no new empty folder in its place.
-    std::fs::remove_dir_all(t.0.join("disk")).unwrap();
-    let secrets = |_: &str| Ok(Some("k".to_string()));
-    let e = crate::run::round(&home, &secrets, &NO, &|_| {}).unwrap_err();
-    assert!(e.0.contains("not connected"), "{}", e.0);
-    assert!(!to.exists());
+    assert!(left().iter().all(|t| t == "commit"));
+    let days = |v: Vault| v.days().unwrap();
+    assert_eq!(days(l.vault()).len(), 1, "the steps on the way are gone");
+    // Nothing new is no new day. News are one, and it has everything.
+    l.go().unwrap();
+    assert_eq!(days(l.vault()).len(), 1);
+    commit(&app, "two");
+    l.go().unwrap();
+    assert!(left().iter().all(|t| t == "commit"));
+    let d = days(l.vault());
+    assert_eq!(d.len(), 2);
+    let out = |n: &str| l.t.0.join(n);
+    l.vault().restore(&d[1].id, "", &out("a")).unwrap();
+    let (a, s) = (
+        "a/github.com/asha/app/code.git",
+        "a/github.com/asha/site/code.git",
+    );
+    assert_eq!(git(&out(a), &["log", "--format=%s"]), "two\none");
+    assert_eq!(git(&out(s), &["show", "main:f"]), "one");
+    git(&out(a), &["fsck", "--full"]);
+
+    // A second place, chosen later, gets all days without asking GitHub twice.
+    let two = l.t.0.join("vault2");
+    Vault::folder(&two, &l.key).create().unwrap();
+    l.set(|s| s.places.push(Place::Folder { path: two.clone() }));
+    assert!(l.go().unwrap().places.values().all(|h| h.error.is_none()));
+    let other = || Vault::folder(&two, &l.key);
+    assert_eq!(days(other()).len(), 2);
+    other().check(100).unwrap();
+    // The first place is away: the second goes on, and later both are equal.
+    fs::rename(l.t.0.join("vault"), out("away")).unwrap();
+    commit(&app, "three");
+    l.go().unwrap();
+    fs::rename(out("away"), l.t.0.join("vault")).unwrap();
+    commit(&app, "four");
+    l.go().unwrap();
+    for v in [l.vault(), other()] {
+        assert_eq!(days(v).len(), 4);
+    }
+    l.vault().check(100).unwrap();
+
+    // Another Mac: what is known comes out of the vault, rescues too.
+    git(&app, &["reset", "-q", "--hard", "HEAD~1"]);
+    l.go().unwrap();
+    fs::remove_dir_all(l.home().join("known")).unwrap();
+    commit(&app, "five");
+    l.go().unwrap();
+    let d = days(l.vault());
+    l.vault()
+        .restore(&d.last().unwrap().id, "", &out("b"))
+        .unwrap();
+    let b = out("b/github.com/asha/app/code.git");
+    git(&b, &["fsck", "--full"]);
+    assert_eq!(git(&b, &["show", "main:f"]), "five");
+    let refs = git(&b, &["for-each-ref", "--format=%(refname) %(subject)"]);
+    assert!(
+        refs.contains("refs/vault/") && refs.contains("four"),
+        "{refs}"
+    );
+    let packs = fs::read_dir(b.join("objects/pack")).unwrap().flatten();
+    let packs = packs.filter(|f| f.file_name().to_string_lossy().ends_with(".pack"));
+    assert_eq!(packs.count(), 5, "nothing came twice");
+}
+
+/// Versions before 0.2 kept whole copies. They move into the vault.
+#[test]
+fn whole_copies_of_older_versions_go() {
+    let l = Life::new("older");
+    let app = l.make(1, "app");
+    let old = l.t.0.join("disk/TwinGit working copies");
+    let dir = old.join("github.com/asha/app");
+    fs::create_dir_all(&dir).unwrap();
+    git(
+        &dir,
+        &["clone", "-q", "--mirror", app.to_str().unwrap(), "code.git"],
+    );
+    fs::write(old.join("mine.txt"), "not TwinGit's").unwrap();
+    let half = json!({ "1": { "repo": { "id": 1, "owner": "asha", "name": "app", "private": true,
+        "fork": false, "archived": false, "wiki": false, "size": 1, "url": "x", "about": "", "lang": "" },
+        "path": "github.com/asha/app", "account": "asha", "good": 5 } });
+    fs::write(old.join("index.json"), half.to_string()).unwrap();
+    // An old day in the vault has the names in files of their own.
+    l.vault().save(&old).unwrap();
+    commit(&app, "two");
+    l.set(|s| s.shelf = Some(old.clone()));
+    let s = l.go().unwrap();
+    assert!(
+        s.places.values().all(|h| h.error.is_none()),
+        "{:?}",
+        s.places
+    );
+    assert!(!old.join("github.com").exists() && old.join("mine.txt").exists());
+    assert_eq!(Settings::read(&l.home()).unwrap().shelf, None);
+    let d = l.vault().days().unwrap();
+    assert_eq!(d.len(), 2);
+    let out = l.t.0.join("out");
+    l.vault()
+        .restore(&d[1].id, "github.com/asha/app/code.git", &out)
+        .unwrap();
+    git(&out, &["fsck", "--full"]);
+    assert_eq!(git(&out, &["show", "main:f"]), "two");
+    assert_eq!(
+        fs::read_dir(out.join("objects/pack"))
+            .unwrap()
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "pack"))
+            .count(),
+        1
+    );
 }
 
 #[test]

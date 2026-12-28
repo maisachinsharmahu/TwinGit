@@ -1,4 +1,4 @@
-//! What the copies can tell: every commit of every year, for the map, and the
+//! What the known commits can tell: every commit of every year, for the map, and the
 //! commits and branches of one repository. All of it comes from this Mac, so it
 //! also works without a connection and after an account is gone.
 
@@ -96,7 +96,7 @@ fn count(m: &Mirror, who: &[String], zone: &TimeZone) -> Result<Days> {
 /// The commits of all repositories, `{id: {day: [mine, all]}}`. Only what moved
 /// since the last time is counted again.
 pub fn map(home: &Path, set: &Settings) -> Result<Value> {
-    let shelf = Shelf(set.shelf(home));
+    let shelf = Shelf(crate::run::known(home));
     let file = home.join("commits.json");
     let mut known: BTreeMap<u64, Known> = std::fs::read(&file)
         .ok()
@@ -125,8 +125,8 @@ pub fn map(home: &Path, set: &Settings) -> Result<Value> {
 }
 
 /// The newest commits of one repository, and its branches.
-pub fn commits(home: &Path, set: &Settings, id: u64) -> Result<Value> {
-    let shelf = Shelf(set.shelf(home));
+pub fn commits(home: &Path, id: u64) -> Result<Value> {
+    let shelf = Shelf(crate::run::known(home));
     let index = shelf.index()?;
     let e = index
         .0

@@ -17,7 +17,7 @@ pub struct Settings {
     pub places: Vec<Place>,
     /// Another GitHub account that holds a second copy.
     pub twin: Option<Twin>,
-    /// Where the plain copies lie. Empty: beside the settings.
+    /// Where older versions kept whole copies. Empty: beside the settings.
     pub shelf: Option<PathBuf>,
     /// Project folders on this Mac, for `.env` files and work not pushed.
     pub folders: Vec<PathBuf>,
@@ -146,17 +146,6 @@ impl Settings {
     }
     pub fn shelf(&self, home: &Path) -> PathBuf {
         self.shelf.clone().unwrap_or(home.join("copies"))
-    }
-
-    /// A chosen folder on a disk that is not connected must not be made anew.
-    pub fn shelf_there(&self) -> Result<()> {
-        match &self.shelf {
-            Some(p) if !p.is_dir() => fail(format!(
-                "The disk with the working copies is not connected: {}",
-                p.display()
-            )),
-            _ => Ok(()),
-        }
     }
 }
 

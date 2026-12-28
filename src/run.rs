@@ -5,14 +5,14 @@ use crate::error::fail;
 use crate::github::{GitHub, Repo, SUSPENDED};
 use crate::mirror::Mirror;
 use crate::settings::{private, Account, Secrets, Settings};
-use crate::shelf::{self, Entry, Shelf};
-use crate::vault::{Vault, MAC};
+use crate::shelf::{self, Entry, Index, Shelf};
+use crate::vault::{Day, Vault, GITHUB, MAC};
 use crate::{desk, Error, Result};
 use rustic_core::jiff::{tz::TimeZone, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const KEY: &str = "recovery-key";
@@ -91,6 +91,12 @@ impl State {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
+    }
+    /// Two rounds on one day: the more important one is shown.
+    fn mark(&mut self, id: u64, day: &str, mark: Mark) {
+        let days = self.days.entry(id).or_default();
+        let m = days.entry(day.into()).or_insert(mark);
+        *m = mark.max(*m);
     }
     fn keep(&self, home: &Path) -> Result<()> {
         shelf::write(&home.join("state.json"), &serde_json::to_vec(self)?)
@@ -196,70 +202,6 @@ fn counts(a: &Account, r: &Repo) -> bool {
     (a.forks || !r.fork) && (a.invited || r.owner.eq_ignore_ascii_case(&a.login))
 }
 
-/// How much space the copies that are still missing need, and how much there
-/// is for them, in bytes. GitHub's sizes are not exact.
-pub fn need(home: &Path, secrets: &Secrets, stop: &AtomicBool) -> Result<(u64, u64)> {
-    let set = Settings::read(home)?;
-    set.shelf_there()?;
-    let shelf = Shelf(set.shelf(home));
-    private(&shelf.0)?;
-    let index = shelf.index()?;
-    let mut sizes = BTreeMap::new();
-    for a in set.accounts.iter().filter(|a| !a.lost) {
-        for r in hub(a, secrets, stop)?.repos()? {
-            let here = index.0.get(&r.id).is_some_and(|e| e.good > 0);
-            if counts(a, &r)
-                && !crate::twin::is_copy(home, &set, &r)
-                && !here
-                && !a.skip.contains(&r.id)
-            {
-                sizes.insert(r.id, r.size * 1024);
-            }
-        }
-    }
-    Ok((sizes.values().sum(), free(&shelf.0)?.saturating_sub(REST)))
-}
-
-/// Moves the working copies into another folder, for a Mac without much room.
-pub fn move_shelf(home: &Path, to: &Path) -> Result<()> {
-    let _turn = Turn::take(home)?;
-    let mut set = Settings::read(home)?;
-    let from = set.shelf(home);
-    if from == to {
-        return Ok(());
-    }
-    for p in &set.places {
-        if matches!(p, crate::settings::Place::Folder { path } if to.starts_with(path)) {
-            return fail("This is inside the backup. Choose another folder.");
-        }
-    }
-    if to.starts_with(&from) {
-        return fail("This is inside the working copies. Choose another folder.");
-    }
-    if fs::read_dir(to).is_ok_and(|mut d| d.next().is_some()) {
-        return fail("There are already files in this folder.");
-    }
-    private(to)?;
-    set.shelf_there()?;
-    let full = from.is_dir() && fs::read_dir(&from)?.next().is_some();
-    if full {
-        // Copied and only then deleted: a cable may be pulled at any moment.
-        let o = std::process::Command::new("/usr/bin/ditto")
-            .args([&from, to])
-            .output()?;
-        if !o.status.success() {
-            let _ = fs::remove_dir_all(to);
-            return fail("The copies could not be moved. They are still where they were.");
-        }
-    }
-    set.shelf = Some(to.into());
-    set.keep(home)?;
-    if full {
-        let _ = fs::remove_dir_all(&from);
-    }
-    Ok(())
-}
-
 pub fn round(
     home: &Path,
     secrets: &Secrets,
@@ -273,13 +215,56 @@ pub fn round(
     if set.places.is_empty() {
         return fail("Choose a place for the backup first.");
     }
-    set.shelf_there()?;
     let now = Timestamp::now();
     let (sec, day) = (now.as_second(), today(now.as_second()));
     let stamp = now.strftime("%Y%m%dT%H%M%SZ").to_string();
     let mut state = State::read(home);
-    let shelf = Shelf(set.shelf(home));
-    private(&shelf.0)?;
+    let shelf = Shelf(known(home));
+    let out = home.join("news");
+    shelf::clear(&[&out])?;
+    private(&out)?;
+
+    // 0. The place that has everything up to the last round. Without it there
+    // is nothing the news could be added to.
+    let mut open = vec![];
+    for p in &set.places {
+        let look = || -> Result<(Vault, Vec<Day>)> {
+            let v = p.vault(&key, secrets, home)?;
+            let days = v.days()?;
+            Ok((v, days))
+        };
+        let h = state.places.entry(p.id()).or_default();
+        match look() {
+            Ok(v) => open.push((p.id(), v)),
+            Err(e) => h.error = Some(e.0),
+        }
+    }
+    let base = match find(home, &shelf, &open, open.len() == set.places.len()) {
+        Ok(b) => b,
+        Err(e) => {
+            for (id, _) in &open {
+                state.places.get_mut(id).unwrap().error = Some(e.0.clone());
+            }
+            state.keep(home)?;
+            return Ok(state);
+        }
+    };
+    let (main, (holder, _)) = &open[base.0];
+    let mut store = Store {
+        home,
+        out: &out,
+        shelf: &shelf,
+        vault: holder,
+        base: base.1,
+        parts: vec![],
+        waiting: vec![],
+    };
+    if store.base.is_none() {
+        say(Step::Saving {
+            place: main.clone(),
+        });
+        store.older(&set.shelf(home))?;
+    }
     let mut index = shelf.index()?;
 
     // 1. The lists. A list that did not come changes nothing.
@@ -329,40 +314,71 @@ pub fn round(
         .map(|e| e.repo.id)
         .collect();
     let of = todo.len();
-    for (at, id) in todo.into_iter().enumerate() {
-        if stop.load(Ordering::Relaxed) {
-            break;
+    let heavy: Vec<u64> = todo.iter().map(|id| weight(&index.0[id])).collect();
+    let mut came = std::collections::VecDeque::new();
+    for (at, id) in todo.iter().copied().enumerate() {
+        let title = |e: &Entry| format!("{}/{}", e.repo.owner, e.repo.name);
+        if came.is_empty() {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            say(Step::Repo {
+                name: title(&index.0[&id]),
+                at: at + 1,
+                of,
+            });
+            // A few at a time: most of the wait is for GitHub's answers.
+            let some = &todo[at..at + together(&heavy[at..])];
+            let need = heavy[at..at + some.len()].iter().sum();
+            came = std::thread::scope(|s| {
+                let all: Vec<_> = some
+                    .iter()
+                    .map(|id| {
+                        let (e, shelf, out, stamp) = (&index.0[id], &shelf, &out, &stamp);
+                        let hub = &hubs[&e.account];
+                        s.spawn(move || {
+                            // Only the first time all of it comes, and only for a moment.
+                            if need > 0 {
+                                room(out, need)?;
+                            }
+                            shelf.fetch(hub, e, stamp, out)
+                        })
+                    })
+                    .collect();
+                all.into_iter()
+                    .map(|t| t.join().unwrap_or_else(|_| fail("This one went wrong.")))
+                    .collect()
+            });
         }
         let e = index.0.get_mut(&id).unwrap();
-        let hub = &hubs[&e.account];
-        let name = format!("{}/{}", e.repo.owner, e.repo.name);
-        say(Step::Repo {
-            name: name.clone(),
-            at: at + 1,
-            of,
-        });
-        let done = match room(&shelf.0, e.repo.size * 1024) {
-            Err(x) if e.good == 0 => Err(x),
-            _ => shelf.fetch(hub, e, &stamp),
-        };
-        let mark = match done {
-            Ok(c) => {
-                (e.good, e.error) = (sec, None);
-                for what in &c.rescued {
-                    state.rescues.push(Rescue {
-                        time: sec,
-                        repo: id,
-                        name: name.clone(),
-                        what: what.clone(),
+        let name = title(e);
+        let mark = match came.pop_front().unwrap() {
+            Ok(c) if out.join("known").join(&e.path).exists() => {
+                e.error = None;
+                store.waiting.push(News {
+                    id,
+                    path: e.path.clone(),
+                    name,
+                    rescued: c.rescued,
+                });
+                // The others of these few must be in the list as well.
+                if came.is_empty() && size(&out) >= ENOUGH {
+                    say(Step::Saving {
+                        place: main.clone(),
                     });
+                    if let Err(x) = store.send(&mut index, &mut state, sec, &day) {
+                        state.places.get_mut(main).unwrap().error = Some(x.0);
+                        state.keep(home)?;
+                        return Ok(state);
+                    }
                 }
-                match (c.rescued.is_empty(), c.changed) {
-                    (false, _) => Mark::Rescued,
-                    (_, true) => Mark::News,
-                    _ => Mark::Same,
-                }
+                continue;
             }
-            Err(x) if x.0 == "Stopped." => break,
+            Ok(_) => {
+                (e.good, e.error) = (sec, None);
+                Mark::Same
+            }
+            Err(x) if x.0 == "Stopped." => continue,
             Err(x) => {
                 if x.0 == SUSPENDED {
                     state.accounts.entry(e.account.clone()).or_default().error = Some(x.0.clone());
@@ -371,14 +387,7 @@ pub fn round(
                 Mark::Missed
             }
         };
-        // Two rounds on one day: the more important one is shown.
-        let m = state
-            .days
-            .entry(id)
-            .or_default()
-            .entry(day.clone())
-            .or_insert(mark);
-        *m = mark.max(*m);
+        state.mark(id, &day, mark);
         shelf.keep(&index)?;
     }
 
@@ -399,30 +408,44 @@ pub fn round(
 
     // 4. Into every place. A stopped round saves too: what is here is whole.
     let mut good = None;
-    for p in &set.places {
-        let id = p.id();
-        say(Step::Saving { place: id.clone() });
-        let save = || -> Result<(Vault, String)> {
-            let v = p.vault(&key, secrets, home)?;
-            let d = v.save(&shelf.0)?;
+    say(Step::Saving {
+        place: main.clone(),
+    });
+    let mut whole = store.send(&mut index, &mut state, sec, &day);
+    if whole.is_ok() && store.base.is_none() {
+        // Accounts without a single repository: an empty day.
+        whole = store.save();
+    }
+    for (id, (v, _)) in &open {
+        let save = || -> Result<()> {
+            if id != main {
+                say(Step::Saving { place: id.clone() });
+                holder.copy(v)?;
+            }
             if has_mac {
                 v.save_as(&mac, MAC)?;
             }
-            Ok((v, d.id))
+            Ok(())
         };
-        let h = state.places.entry(id).or_default();
-        match save() {
-            Ok(v) => {
+        let h = state.places.entry(id.clone()).or_default();
+        let done = match &whole {
+            Err(e) => Err(Error(e.0.clone())),
+            Ok(()) => save(),
+        };
+        match done {
+            Ok(()) => {
                 *h = Health {
                     good: sec,
                     error: None,
                 };
-                good.get_or_insert(v);
+                good = Some(());
             }
             Err(e) => h.error = Some(e.0),
         }
     }
     let _ = fs::remove_dir_all(&mac);
+    let _ = fs::remove_dir_all(&out);
+    let last = store.base.as_ref().map(|d| d.id.clone());
 
     // 5. The second copy on GitHub. The vault has everything by now.
     if let Some(t) = set.twin.as_ref().filter(|_| !stop.load(Ordering::Relaxed)) {
@@ -431,14 +454,29 @@ pub fn round(
                 .ok_or(Error(crate::github::SIGN_IN.into()))?;
             let mut hub = GitHub::new(Some(token), stop);
             hub.base = t.api.clone();
-            crate::twin::round(home, &set, t, &hub, &shelf, &index, &|name, at, of| {
-                say(Step::Twin {
-                    account: t.login.clone(),
-                    name: name.into(),
-                    at,
-                    of,
-                })
-            })
+            // The whole repository for a moment, out of the vault.
+            let full = |e: &Entry, to: &Path| {
+                room(home, e.repo.size * 1024)?;
+                let d = last.as_ref().ok_or(Error("The vault is empty.".into()))?;
+                holder.restore(d, &format!("{}/code.git", e.path), to)
+            };
+            crate::twin::round(
+                home,
+                &set,
+                t,
+                &hub,
+                &shelf,
+                &index,
+                &full,
+                &|name, at, of| {
+                    say(Step::Twin {
+                        account: t.login.clone(),
+                        name: name.into(),
+                        at,
+                        of,
+                    })
+                },
+            )
         };
         let h = state.places.entry(t.id()).or_default();
         match save() {
@@ -454,33 +492,29 @@ pub fn round(
     }
 
     // 6. The proof: the one that waited longest.
-    if let (Some((v, d)), false) = (&good, stop.load(Ordering::Relaxed)) {
+    if let (Some(()), Some(d), false) = (good, &last, stop.load(Ordering::Relaxed)) {
         let old = |e: &&Entry| state.proved.get(&e.repo.id).copied().unwrap_or(0);
         let next = index
             .0
             .values()
             .filter(|e| e.good > 0 && e.repo.size < PROOF)
+            .filter(|e| {
+                git(shelf.0.join(&e.path).join("code.git"))
+                    .names()
+                    .is_ok_and(|n| !n.is_empty())
+            })
             .min_by_key(old);
         if let Some(e) = next.filter(|e| sec - old(e) >= DAY / 2) {
             say(Step::Proving {
                 name: format!("{}/{}", e.repo.owner, e.repo.name),
             });
-            match prove(v, d, &shelf.0, e, home) {
+            match prove(holder, d, &shelf.0, e, home) {
                 Ok(()) => {
                     state.proved.insert(e.repo.id, sec);
                 }
                 Err(x) => {
-                    let id = set
-                        .places
-                        .iter()
-                        .map(|p| p.id())
-                        .find(|p| state.places[p].error.is_none());
                     let text = format!("Bringing back {} failed: {}", e.repo.name, x.0);
-                    state
-                        .places
-                        .entry(id.unwrap_or_default())
-                        .or_default()
-                        .error = Some(text);
+                    state.places.entry(main.clone()).or_default().error = Some(text);
                 }
             }
         }
@@ -498,23 +532,240 @@ pub fn round(
     Ok(state)
 }
 
-/// Brings a repository back out of the vault and compares it with the copy.
+/// What this Mac knows, beside the settings.
+pub fn known(home: &Path) -> PathBuf {
+    home.join("known")
+}
+
+/// The day in the vault that `known` stands for.
+#[derive(Serialize, Deserialize)]
+struct At {
+    tree: String,
+}
+
+type Open = (String, (Vault, Vec<Day>));
+
+/// Which place goes on, and from which day. On a new Mac what is known comes
+/// out of the vault.
+fn find(home: &Path, shelf: &Shelf, open: &[Open], all: bool) -> Result<(usize, Option<Day>)> {
+    if open.is_empty() {
+        return fail("No place for the backup can be reached.");
+    }
+    let days = |i: usize| open[i].1 .1.iter().filter(|d| d.label == GITHUB).rev();
+    let at: Option<At> = fs::read(shelf.0.join("at.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    if let Some(at) = at {
+        for i in 0..open.len() {
+            if let Some(d) = days(i).find(|d| d.tree == at.tree) {
+                return Ok((i, Some(d.clone())));
+            }
+        }
+        if !all {
+            return fail("The place with the last backup cannot be reached.");
+        }
+    }
+    // Nothing is known here, or the vault is another one.
+    shelf::clear(&[&shelf.0])?;
+    let back = home.join("known-back");
+    for (i, (_, (vault, _))) in open.iter().enumerate() {
+        let Some(d) = days(i).next() else { continue };
+        shelf::clear(&[&back])?;
+        // Days of older versions have no such part: all is fetched once more.
+        match vault.restore(&d.id, "known", &back) {
+            Ok(()) if back.join("index.json").exists() => {
+                shelf::write(
+                    &back.join("at.json"),
+                    &serde_json::to_vec(&At {
+                        tree: d.tree.clone(),
+                    })?,
+                )?;
+                fs::rename(&back, &shelf.0)?;
+                return Ok((i, Some(d.clone())));
+            }
+            Err(e) if !e.0.to_lowercase().contains("not found") => return Err(e),
+            _ => {}
+        }
+    }
+    shelf::clear(&[&back])?;
+    private(&shelf.0)?;
+    Ok((0, None))
+}
+
+/// The news of one repository, not yet in the vault.
+struct News {
+    id: u64,
+    path: String,
+    name: String,
+    rescued: Vec<String>,
+}
+
+struct Store<'a> {
+    home: &'a Path,
+    out: &'a Path,
+    shelf: &'a Shelf,
+    vault: &'a Vault,
+    base: Option<Day>,
+    /// Days made in this round, which the next one replaces.
+    parts: Vec<String>,
+    waiting: Vec<News>,
+}
+
+impl Store<'_> {
+    /// Into the vault first. Only then this Mac knows it, and the files go.
+    fn send(&mut self, index: &mut Index, state: &mut State, sec: i64, day: &str) -> Result<()> {
+        if self.waiting.is_empty() {
+            return Ok(());
+        }
+        for n in &self.waiting {
+            index.0.get_mut(&n.id).unwrap().good = sec;
+        }
+        shelf::write(
+            &self.out.join("known/index.json"),
+            &serde_json::to_vec_pretty(index)?,
+        )?;
+        self.save()?;
+        for n in std::mem::take(&mut self.waiting) {
+            self.shelf.settle(&n.path, self.out)?;
+            state.mark(
+                n.id,
+                day,
+                if n.rescued.is_empty() {
+                    Mark::News
+                } else {
+                    Mark::Rescued
+                },
+            );
+            for what in n.rescued {
+                state.rescues.push(Rescue {
+                    time: sec,
+                    repo: n.id,
+                    name: n.name.clone(),
+                    what,
+                });
+            }
+        }
+        self.shelf.keep(index)?;
+        self.mark()?;
+        shelf::clear(&[self.out])?;
+        private(self.out)
+    }
+
+    fn save(&mut self) -> Result<()> {
+        let base = self.base.as_ref().map(|d| d.id.as_str());
+        let d = self.vault.add(self.out, base, &self.parts)?;
+        self.parts = vec![d.id.clone()];
+        self.base = Some(d);
+        if self.waiting.is_empty() {
+            self.mark()?;
+        }
+        Ok(())
+    }
+
+    fn mark(&self) -> Result<()> {
+        let tree = self.base.as_ref().unwrap().tree.clone();
+        shelf::write(
+            &self.shelf.0.join("at.json"),
+            &serde_json::to_vec(&At { tree })?,
+        )
+    }
+
+    /// Older versions kept whole copies on this Mac. They go into the vault
+    /// as they are, and then they are deleted here.
+    fn older(&mut self, old: &Path) -> Result<()> {
+        let index = Shelf(old.into()).index()?;
+        if index.0.is_empty() {
+            return Ok(());
+        }
+        for e in index.0.values() {
+            Shelf::learn(old, e, self.out)?;
+        }
+        shelf::write(
+            &self.out.join("known/index.json"),
+            &serde_json::to_vec_pretty(&index)?,
+        )?;
+        let first = self.vault.save(old)?;
+        let first = first.id;
+        let d = self
+            .vault
+            .add(self.out, Some(&first), std::slice::from_ref(&first))?;
+        self.parts = vec![d.id.clone()];
+        self.base = Some(d);
+        shelf::clear(&[&self.shelf.0])?;
+        fs::rename(self.out.join("known"), &self.shelf.0)?;
+        self.mark()?;
+        private(self.out)?;
+        let mut set = Settings::read(self.home)?;
+        set.shelf = None;
+        set.keep(self.home)?;
+        // Only what we made; the folder itself only when it is empty then.
+        shelf::clear(&[&old.join("github.com")])?;
+        let _ = fs::remove_file(old.join("index.json"));
+        let _ = fs::remove_file(old.join(".DS_Store"));
+        let _ = fs::remove_dir(old);
+        Ok(())
+    }
+}
+
+/// What may come of a repository, at most.
+fn weight(e: &Entry) -> u64 {
+    if e.good == 0 {
+        e.repo.size * 1024
+    } else {
+        0
+    }
+}
+
+/// How many are asked for at once. Large ones go alone, so that little of the
+/// disk is needed.
+fn together(heavy: &[u64]) -> usize {
+    let mut sum = 0;
+    let few = heavy.iter().take(4).take_while(|w| {
+        sum += **w;
+        sum < 200 << 20
+    });
+    few.count().max(1)
+}
+
+/// So much is collected before it goes into the vault, to save trips.
+const ENOUGH: u64 = if cfg!(test) { 1 } else { 512 << 20 };
+
+fn size(dir: &Path) -> u64 {
+    let all = fs::read_dir(dir).into_iter().flatten().flatten();
+    all.map(|f| match f.metadata() {
+        Ok(m) if m.is_dir() => size(&f.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    })
+    .sum()
+}
+
+fn git(dir: PathBuf) -> Mirror {
+    Mirror {
+        dir,
+        url: String::new(),
+        token: None,
+    }
+}
+
+/// Brings a repository back out of the vault and compares it with what is known.
 fn prove(v: &Vault, day: &str, shelf: &Path, e: &Entry, home: &Path) -> Result<()> {
     let to = home.join("proof");
     let _ = fs::remove_dir_all(&to);
     let code = format!("{}/code.git", e.path);
+    let here = git(shelf.join(&code));
     let done = v.restore(day, &code, &to).and_then(|_| {
-        let git = |dir| Mirror {
-            dir,
-            url: String::new(),
-            token: None,
-        };
         let back = git(to.clone());
-        back.check()?;
-        if back.names()? != git(shelf.join(&code)).names()? {
-            return fail("The branches are not the same.");
-        }
-        Ok(())
+        let right = back.check().and_then(|_| {
+            if back.names()? != here.names()? {
+                return fail("The branches are not the same.");
+            }
+            Ok(())
+        });
+        // The next round fetches all of it once more.
+        right.inspect_err(|_| {
+            let _ = here.again();
+        })
     });
     let _ = fs::remove_dir_all(&to);
     done

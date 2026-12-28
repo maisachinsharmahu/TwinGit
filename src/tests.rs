@@ -5,6 +5,7 @@ use crate::vault::Vault;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 /// A folder that is gone after the test.
 pub struct Temp(pub PathBuf);
@@ -54,18 +55,49 @@ fn commit(work: &Path, text: &str) -> String {
     git(work, &["rev-parse", "HEAD"])
 }
 
-/// A pretend GitHub repository, a working copy, and our mirror of it.
-fn world(t: &Temp) -> (PathBuf, PathBuf, Mirror) {
+/// A repository as we follow it: what we know, and all packs that came, as the
+/// vault would have them.
+struct Both {
+    dir: PathBuf,
+    url: String,
+    known: PathBuf,
+}
+impl Both {
+    fn update(&self, now: &str) -> crate::Result<crate::mirror::Change> {
+        let m = Mirror {
+            dir: self.known.clone(),
+            url: self.url.clone(),
+            token: None,
+        };
+        let r = m.bring(&self.dir, now, &AtomicBool::new(false))?;
+        // What is known is small, and what we have is whole.
+        if self.dir.exists() {
+            assert_eq!(m.names()?, self.git().names()?);
+            self.git().check()?;
+        }
+        Ok(r)
+    }
+    fn git(&self) -> Mirror {
+        Mirror {
+            dir: self.dir.clone(),
+            url: String::new(),
+            token: None,
+        }
+    }
+}
+
+/// A pretend GitHub repository, a working copy, and what we have of it.
+fn world(t: &Temp) -> (PathBuf, PathBuf, Both) {
     let (far, work) = (t.0.join("far.git"), t.0.join("work"));
     git(&t.0, &["init", "-q", "--bare", "far.git"]);
     git(&t.0, &["init", "-q", "work"]);
     commit(&work, "one");
     git(&work, &["remote", "add", "origin", far.to_str().unwrap()]);
     git(&work, &["push", "-q", "origin", "main"]);
-    let m = Mirror {
+    let m = Both {
         dir: t.0.join("mirror.git"),
         url: format!("file://{}", far.display()),
-        token: None,
+        known: t.0.join("known.git"),
     };
     (far, work, m)
 }
@@ -98,7 +130,6 @@ fn ordinary_work_is_followed() {
         "a tag with a note is not always new"
     );
     assert_eq!(git(&m.dir, &["rev-parse", "main"]), two);
-    m.check().unwrap();
 }
 
 #[test]
@@ -114,7 +145,7 @@ fn a_force_push_loses_nothing() {
     assert_eq!(m.update("2").unwrap().rescued, ["heads/main"]);
     assert_eq!(git(&m.dir, &["rev-parse", "main"]), new);
     assert_eq!(
-        m.rescued().unwrap(),
+        m.git().rescued().unwrap(),
         [("2".into(), "heads/main".into(), lost.clone())]
     );
     // Also after git has tidied up as hard as it can.
@@ -164,34 +195,67 @@ fn an_emptied_repository_keeps_its_past() {
 }
 
 #[test]
-fn a_run_cut_off_after_the_fetch_still_rescues() {
-    let t = Temp::new("cut");
+fn only_the_news_come_over() {
+    let t = Temp::new("news");
     let (_, work, m) = world(&t);
-    let lost = commit(&work, "precious");
+    // Half a megabyte that no packing makes smaller.
+    let mut noise = vec![0u8; 500_000];
+    let mut x = 88172645463325252u64;
+    for b in &mut noise {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *b = x as u8;
+    }
+    fs::write(work.join("noise"), noise).unwrap();
+    commit(&work, "big");
     git(&work, &["push", "-q", "origin", "main"]);
     m.update("1").unwrap();
-    // What the app does up to the moment the Mac is switched off.
-    fs::write(
-        m.dir.join("twingit-before"),
-        format!("{lost} refs/heads/main\n"),
-    )
-    .unwrap();
-    git(&work, &["reset", "-q", "--hard", "HEAD~1"]);
-    git(&work, &["push", "-qf", "origin", "main"]);
-    let url = m.url.clone();
-    git(
-        &m.dir,
-        &[
-            "fetch",
-            "-q",
-            "--force",
-            "--prune",
-            &url,
-            "+refs/heads/*:refs/heads/*",
-        ],
-    );
-    assert_eq!(m.update("2").unwrap().rescued, ["heads/main"]);
-    assert!(has(&m.dir, &lost));
+    let size = |d: &Path| -> u64 {
+        files(d)
+            .iter()
+            .map(|f| fs::metadata(f).unwrap().len())
+            .sum()
+    };
+    let (first, known) = (size(&m.dir), size(&m.known));
+    assert!(first > 500_000 && known < 10_000, "{first} {known}");
+    // The files are not here any more: what comes now is only the news.
+    let day = Both {
+        dir: t.0.join("day.git"),
+        url: m.url.clone(),
+        known: m.known.clone(),
+    };
+    commit(&work, "small");
+    git(&work, &["push", "-q", "origin", "main"]);
+    let k = Mirror {
+        dir: day.known.clone(),
+        url: day.url.clone(),
+        token: None,
+    };
+    let no = AtomicBool::new(false);
+    assert!(k.bring(&day.dir, "2", &no).unwrap().changed);
+    assert!(size(&day.dir) < 5_000, "{}", size(&day.dir));
+    // Stopped or broken off, nothing of it counts.
+    commit(&work, "next");
+    git(&work, &["push", "-q", "origin", "main"]);
+    let e = k.bring(&day.dir, "3", &AtomicBool::new(true)).unwrap_err();
+    assert_eq!(e.0, "Stopped.");
+    assert!(k.bring(&day.dir, "4", &no).unwrap().changed);
+    // Put together it is whole.
+    for f in fs::read_dir(day.dir.join("objects/pack"))
+        .unwrap()
+        .flatten()
+    {
+        fs::copy(f.path(), m.dir.join("objects/pack").join(f.file_name())).unwrap();
+    }
+    fs::copy(day.dir.join("packed-refs"), m.dir.join("packed-refs")).unwrap();
+    m.git().check().unwrap();
+    assert_eq!(git(&m.dir, &["show", "main:file.txt"]), "next");
+    // A fault in the vault: everything comes again.
+    k.again().unwrap();
+    let all = t.0.join("all.git");
+    assert!(k.bring(&all, "5", &no).unwrap().changed && size(&all) > 500_000);
+    assert!(!k.bring(&all, "6", &no).unwrap().changed);
 }
 
 #[test]
@@ -201,7 +265,7 @@ fn a_repository_comes_back_from_the_vault() {
     let key = crate::key::new().unwrap();
     let v = Vault::folder(t.0.join("vault"), &key);
     let from = t.0.join("mirrors");
-    let m = Mirror {
+    let m = Both {
         dir: from.join("asha/app.git"),
         ..m
     };

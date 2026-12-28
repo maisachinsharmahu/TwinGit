@@ -145,16 +145,10 @@ fn r(id: u64, name: &str) -> Repo {
 fn renamed_deleted_and_made_anew() {
     let t = Temp::new("arrange");
     let (s, mut i) = (Shelf(t.0.clone()), Index::default());
-    let file = |p: &str| {
-        fs::read_to_string(t.0.join("github.com/asha").join(p).join("f")).unwrap_or_default()
-    };
     s.arrange(&mut i, "asha", &[r(1, "app"), r(2, "site")], 10)
         .unwrap();
-    for n in ["app", "site"] {
-        fs::create_dir_all(t.0.join("github.com/asha").join(n)).unwrap();
-        fs::write(t.0.join("github.com/asha").join(n).join("f"), n).unwrap();
-    }
-    // app is renamed, and in the same moment another one takes its name.
+    // app is renamed, and in the same moment another one takes its name. In
+    // the vault each stays with its own past.
     s.arrange(
         &mut i,
         "asha",
@@ -162,15 +156,15 @@ fn renamed_deleted_and_made_anew() {
         20,
     )
     .unwrap();
-    assert_eq!(
-        (file("old-app").as_str(), file("app").as_str()),
-        ("app", "")
-    );
+    let path = |i: &Index, id| i.0[&id].path.clone();
+    assert_eq!(path(&i, 1), "github.com/asha/app");
+    assert_eq!(i.0[&1].repo.name, "old-app");
+    assert_eq!(path(&i, 3), "github.com/asha/app~3");
     // site is deleted on GitHub: it stays, and is marked.
     s.arrange(&mut i, "asha", &[r(3, "app"), r(1, "old-app")], 30)
         .unwrap();
-    assert_eq!((file("site").as_str(), i.0[&2].gone), ("site", Some(30)));
-    // Another site is made: the old one steps aside.
+    assert_eq!(i.0[&2].gone, Some(30));
+    // Another site is made: it gets a folder of its own.
     s.arrange(
         &mut i,
         "asha",
@@ -178,8 +172,8 @@ fn renamed_deleted_and_made_anew() {
         40,
     )
     .unwrap();
-    assert_eq!(file("site~2"), "site");
-    assert_eq!(i.0[&2].path, "github.com/asha/site~2");
+    assert_eq!(path(&i, 2), "github.com/asha/site");
+    assert_eq!(path(&i, 4), "github.com/asha/Site~4");
     // Another account sees nothing of these: nothing of them is marked.
     s.arrange(&mut i, "work", &[], 50).unwrap();
     assert_eq!(i.0[&1].gone, None);
@@ -239,8 +233,10 @@ fn a_whole_repository_and_then_only_the_news() {
     let mut repo = r(1, "app");
     repo.url = format!("file://{}/work/.git", t.0.display());
     shelf.arrange(&mut i, "asha", &[repo], 1).unwrap();
-    assert!(shelf.fetch(&h, &i.0[&1], "1").unwrap().changed);
-    let at = t.0.join("shelf/github.com/asha/app");
+    let out = t.0.join("out");
+    assert!(shelf.fetch(&h, &i.0[&1], "1", &out).unwrap().changed);
+    shelf.settle("github.com/asha/app", &out).unwrap();
+    let at = out.join("github.com/asha/app");
     assert_eq!(git(&at.join("code.git"), &["show", "HEAD:a"]), "a");
     assert_eq!(
         fs::read(at.join("releases/files/70-App_1_2.zip")).unwrap(),
@@ -256,10 +252,12 @@ fn a_whole_repository_and_then_only_the_news() {
     }
     turn.store(2, SeqCst);
     s.asked.lock().unwrap().clear();
-    assert!(shelf.fetch(&h, &i.0[&1], "2").unwrap().changed);
+    let out = t.0.join("out2");
+    assert!(shelf.fetch(&h, &i.0[&1], "2", &out).unwrap().changed);
+    let at = out.join("github.com/asha/app");
     let one: Value = serde_json::from_slice(&fs::read(at.join("issues/1.json")).unwrap()).unwrap();
     assert_eq!(one["title"], "Crash, fixed");
-    assert!(at.join("issues/2.json").exists());
+    assert!(!at.join("issues/2.json").exists() && !at.join("code.git").exists());
     let asked = s.asked.lock().unwrap();
     assert!(
         !asked.iter().any(|a| a.path.contains("/assets/")),

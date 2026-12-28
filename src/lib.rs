@@ -13,6 +13,7 @@ pub mod google;
 pub mod key;
 pub mod keychain;
 pub mod mirror;
+pub mod pack;
 pub mod phone;
 pub mod run;
 pub mod schedule;

@@ -230,7 +230,7 @@ fn a_copy_is_never_backed_up_or_shown_to_everyone() {
     let copy = l.theirs.lock().unwrap()[0].clone();
     l.mine.lock().unwrap().push(copy);
     l.go();
-    let shelf = crate::shelf::Shelf(l.t.0.join("home/copies"));
+    let shelf = crate::shelf::Shelf(l.t.0.join("home/known"));
     assert_eq!(shelf.index().unwrap().0.len(), 1);
     // Its description was changed: known by its number.
     l.theirs.lock().unwrap()[0]["description"] = json!("mine");

@@ -80,7 +80,11 @@ fn wanted<'a>(set: &'a Settings, t: &'a Twin, i: &'a Index) -> impl Iterator<Ite
     })
 }
 
+/// Puts a whole repository into a folder.
+pub type Full<'a> = dyn Fn(&Entry, &Path) -> Result<()> + 'a;
+
 /// Brings all copies up to date. A fault in one stops no other.
+#[allow(clippy::too_many_arguments)]
 pub fn round(
     home: &Path,
     set: &Settings,
@@ -88,6 +92,7 @@ pub fn round(
     hub: &GitHub,
     shelf: &Shelf,
     index: &Index,
+    full: &Full,
     say: &dyn Fn(&str, usize, usize),
 ) -> Result<()> {
     let mut copies = read(home, t);
@@ -119,7 +124,17 @@ pub fn round(
             return fail("Stopped.");
         }
         say(&e.repo.name, at + 1, of);
-        let done = one(home, t, hub, shelf, e, &there, &mut copies, &mut taken);
+        let done = one(
+            home,
+            t,
+            hub,
+            shelf,
+            e,
+            full,
+            &there,
+            &mut copies,
+            &mut taken,
+        );
         keep(home, t, &copies)?;
         if let Err(x) = done {
             // These say no to every repository that follows as well.
@@ -146,6 +161,7 @@ fn one(
     hub: &GitHub,
     shelf: &Shelf,
     e: &Entry,
+    full: &Full,
     there: &[Repo],
     copies: &mut Copies,
     taken: &mut Vec<String>,
@@ -213,10 +229,14 @@ fn one(
         copies.insert(e.repo.id, c.clone());
     }
     let git = Mirror {
+        dir: home.join("twin-news"),
         url: format!("{}/{}/{}.git", t.site, t.login, c.name),
         ..git
     };
-    let head = git.send()?;
+    crate::shelf::clear(&[&git.dir])?;
+    let head = full(e, &git.dir).and_then(|_| git.send());
+    crate::shelf::clear(&[&git.dir])?;
+    let head = head?;
     if let Some(h) = head {
         // The page of the copy opens on the same branch.
         if hub.one(&at)?["default_branch"] != h.as_str() {

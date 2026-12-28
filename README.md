@@ -29,12 +29,12 @@ More at [twingit.sachinsharma.dev](https://twingit.sachinsharma.dev).
 - **A second copy on GitHub, if you want one:** private copies of your own repositories in another account of yours, with all branches and tags. Actions are off there. It is the only account TwinGit writes to
 - **What GitHub never had:** `.env` files, uncommitted changes, branches and stashes you never pushed
 
-Your forks and the repositories others share with you are included; both can be switched off. The copies it works with stay on a disk you choose, so that every run fetches only what is new.
+Your forks and the repositories others share with you are included; both can be switched off. No copy of your code stays on your Mac: each run asks GitHub only for what is new, adds it to the vault, and keeps nothing but the list of commits.
 
 It cannot save the values of Actions secrets, because GitHub gives them to nobody. It notes their names. Git LFS files and gists are planned, not there yet.
 
 ## What it shows
-- **One commit map for all your accounts**, for every year, made from your own copies. It is still there when an account is not.
+- **One commit map for all your accounts**, for every year, made from your own backup. It is still there when an account is not.
 - **Your repositories like in a git client:** commits, branches, and what was lost on GitHub and saved here
 
 ## What it promises
@@ -70,7 +70,8 @@ TWINGIT_DEMO=1 cargo run                   # the window with an invented person
 | | |
 |---|---|
 | `src/mirror.rs` | the git copy that never forgets |
-| `src/github.rs`, `src/shelf.rs` | GitHub, and how the copies lie on the Mac |
+| `src/github.rs`, `src/shelf.rs` | GitHub, and what the Mac knows about each repository |
+| `src/pack.rs`, `src/mirror.rs` | fetching only the news, without the old files here |
 | `src/vault.rs`, `src/folder.rs`, `src/drive.rs` | the encrypted vault and its places |
 | `src/gh.rs` | the sign-in through GitHub's own tool |
 | `src/key.rs`, `src/phone.rs`, `src/camera.rs` | the recovery key, on the phone and back |

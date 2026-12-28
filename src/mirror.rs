@@ -1,19 +1,24 @@
-//! A full copy of one repository that never forgets.
+//! One repository, without its files: every commit and every name, so that we
+//! know what is safe in the vault and can ask GitHub for the rest.
 //!
-//! A plain `git clone --mirror` follows the server blindly: a force-push or a
-//! deleted branch there throws the old commits away here too. This mirror
-//! puts every old state that would vanish under `refs/vault/<time>/` first.
+//! It never forgets. A force-push or a deleted branch throws old commits away
+//! on the server. Every state that would vanish goes under
+//! `refs/vault/<time>/` first.
 
 use crate::error::fail;
 use crate::{Error, Result};
 use base64::Engine;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 
-/// The state before a fetch. If the fetch is cut off, the next run reads it.
+/// Left by versions that kept whole copies: the state before a fetch.
 const BEFORE: &str = "twingit-before";
+/// The proof found a fault: everything is fetched again.
+const AGAIN: &str = "again";
 
 pub struct Mirror {
     pub dir: PathBuf,
@@ -49,8 +54,6 @@ impl Mirror {
             ("core.hooksPath".to_string(), "/dev/null".to_string()),
             ("gc.auto".into(), "0".into()),
             ("maintenance.auto".into(), "false".into()),
-            // Packs only: thousands of loose files would be slow to back up.
-            ("fetch.unpackLimit".into(), "1".into()),
             ("http.followRedirects".into(), "false".into()),
             ("http.lowSpeedLimit".into(), "500".into()),
             ("http.lowSpeedTime".into(), "90".into()),
@@ -81,15 +84,16 @@ impl Mirror {
         Err(said(&String::from_utf8_lossy(&o.stderr)))
     }
 
-    /// Brings the copy up to date.
-    pub fn update(&self, now: &str) -> Result<Change> {
+    fn begin(&self) -> Result<()> {
         if !self.dir.join("HEAD").exists() {
             fs::create_dir_all(&self.dir)?;
-            self.run(&["init", "--bare", "--quiet"])?;
+            self.run(&["init", "--bare", "--quiet", "--template="])?;
         }
-        // A run was cut off after GitHub's state came in: finish it first.
-        let mut rescued = self.settle(now)?;
+        Ok(())
+    }
 
+    /// The main branch and all names on the server.
+    fn far(&self) -> Result<(Option<String>, Refs)> {
         let far = self.run(&["ls-remote", "--symref", "--", &self.url])?;
         let (mut head, mut there) = (None, Refs::new());
         for line in far.lines() {
@@ -104,34 +108,180 @@ impl Mirror {
                 there.insert(name.into(), a.into());
             }
         }
+        Ok((head, there))
+    }
+
+    /// Brings the news into `full`, the part that goes into the vault, and
+    /// notes the new commits here.
+    pub fn bring(&self, full: &Path, now: &str, stop: &AtomicBool) -> Result<Change> {
+        self.begin()?;
+        let (head, there) = self.far()?;
         let here = self.refs()?;
-        let changed = there != here;
-        if changed {
-            // Everything gone at once is more likely a fault than a wish. The
-            // old states are kept either way.
-            let list: String = here.iter().map(|(n, h)| format!("{h} {n}\n")).collect();
-            write(&self.dir.join(BEFORE), &list)?;
-            self.run(&[
-                "fetch",
-                "--quiet",
-                "--force",
-                "--prune",
-                "--no-tags",
-                "--no-write-fetch-head",
-                "--no-auto-maintenance",
-                "--",
+        let main = self.run(&["symbolic-ref", "HEAD"])?;
+        let head = head.unwrap_or(main.trim().into());
+        let again = self.dir.join(AGAIN).exists();
+        if there == here && head == main.trim() && !again {
+            return Ok(Change::default());
+        }
+        let full = Mirror {
+            dir: full.into(),
+            url: String::new(),
+            token: None,
+        };
+        full.begin()?;
+        let all: BTreeSet<String> = there.values().cloned().collect();
+        let (wants, haves) = if again {
+            (all.into_iter().collect(), vec![])
+        } else {
+            let names = self.names()?;
+            let known: BTreeSet<String> = names
+                .lines()
+                .filter_map(|l| Some(l.split_once(' ')?.0.into()))
+                .collect();
+            (self.missing(all)?, known.into_iter().collect())
+        };
+        if !wants.is_empty() {
+            crate::pack::bring(
                 &self.url,
-                "+refs/heads/*:refs/heads/*",
-                "+refs/tags/*:refs/tags/*",
-                "+refs/notes/*:refs/notes/*",
-                "+refs/pull/*/head:refs/pull/*/head",
-            ])?;
-            rescued.extend(self.settle(now)?);
+                self.token.as_deref(),
+                &wants,
+                &haves,
+                &full.dir,
+                stop,
+            )?;
+            if !full.missing(wants.iter().cloned().collect())?.is_empty() {
+                return fail("GitHub did not send everything. The next backup asks again.");
+            }
+            self.note(&full, &wants)?;
         }
-        if let Some(h) = head {
-            self.run(&["symbolic-ref", "HEAD", &h])?;
+        // Names that are gone first: one may stand in the way of a new one.
+        let gone: String = here
+            .keys()
+            .filter(|n| !there.contains_key(*n))
+            .map(|n| format!("delete {n}\n"))
+            .collect();
+        let new: String = there
+            .iter()
+            .filter(|(n, h)| here.get(*n) != Some(h))
+            .map(|(n, h)| format!("update {n} {h}\n"))
+            .collect();
+        for list in [gone, new] {
+            self.feed(&["update-ref", "--stdin"], list)?;
         }
-        Ok(Change { changed, rescued })
+        let rescued = self.settle(&here, now)?;
+        self.run(&["symbolic-ref", "HEAD", &head])?;
+        let _ = fs::remove_file(self.dir.join(AGAIN));
+        self.tidy()?;
+        self.show(&full.dir)?;
+        Ok(Change {
+            changed: true,
+            rescued,
+        })
+    }
+
+    /// The next time everything is fetched again.
+    pub fn again(&self) -> Result<()> {
+        Ok(fs::write(self.dir.join(AGAIN), "")?)
+    }
+
+    /// Learns the commits of a whole copy, as older versions kept them.
+    pub fn learn(&self, full: &Mirror) -> Result<()> {
+        // What a cut off fetch left behind.
+        for f in fs::read_dir(full.dir.join("objects/pack"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if f.file_name().to_string_lossy().starts_with("tmp_") {
+                let _ = fs::remove_file(f.path());
+            }
+        }
+        if let Ok(s) = fs::read_to_string(full.dir.join(BEFORE)) {
+            let before = s
+                .lines()
+                .filter_map(|l| l.split_once(' '))
+                .map(|(h, n)| (n.into(), h.into()))
+                .collect();
+            full.settle(&before, "older")?;
+            fs::remove_file(full.dir.join(BEFORE))?;
+        }
+        full.tidy()?;
+        self.begin()?;
+        let names = full.names()?;
+        let all: Vec<String> = names
+            .lines()
+            .filter_map(|l| Some(l.split_once(' ')?.0.into()))
+            .collect();
+        if !all.is_empty() {
+            self.note(full, &all)?;
+        }
+        full.show(&self.dir)
+    }
+
+    /// Takes the commits and tags out of `full`, and whatever has a name.
+    fn note(&self, full: &Mirror, named: &[String]) -> Result<()> {
+        let all = full.run(&[
+            "cat-file",
+            "--batch-all-objects",
+            "--unordered",
+            "--batch-check=%(objecttype) %(objectname)",
+        ])?;
+        let mut list: BTreeSet<&str> = named.iter().map(String::as_str).collect();
+        list.extend(
+            all.lines()
+                .filter_map(|l| l.split_once(' '))
+                .filter(|(t, _)| ["commit", "tag"].contains(t))
+                .map(|(_, h)| h),
+        );
+        let to = self.dir.join("objects/pack/pack");
+        full.feed(
+            &["pack-objects", "--quiet", &to.to_string_lossy()],
+            list.into_iter().fold(String::new(), |s, h| s + h + "\n"),
+        )?;
+        Ok(())
+    }
+
+    /// Which of these are not here.
+    fn missing(&self, all: BTreeSet<String>) -> Result<Vec<String>> {
+        let list = all.iter().fold(String::new(), |s, h| s + h + "\n");
+        let told = self.feed(&["cat-file", "--batch-check"], list)?;
+        Ok(told
+            .lines()
+            .filter_map(|l| l.strip_suffix(" missing").map(Into::into))
+            .collect())
+    }
+
+    /// All names in one file. The vault joins files, so a name that is gone
+    /// must not live on in a file of its own.
+    fn tidy(&self) -> Result<()> {
+        self.run(&["pack-refs", "--all", "--prune"]).map(|_| ())
+    }
+
+    fn show(&self, to: &Path) -> Result<()> {
+        for f in ["packed-refs", "HEAD"] {
+            if let Ok(b) = fs::read(self.dir.join(f)) {
+                fs::write(to.join(f), b)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn feed(&self, args: &[&str], list: String) -> Result<String> {
+        let mut c = self
+            .git()
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut to = c.stdin.take().unwrap();
+        let w = std::thread::spawn(move || to.write_all(list.as_bytes()));
+        let o = c.wait_with_output()?;
+        let _ = w.join();
+        if !o.status.success() {
+            return Err(said(&String::from_utf8_lossy(&o.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
     }
 
     /// Sends everything to `url`, a copy of our own making, and asks what
@@ -205,19 +355,11 @@ impl Mirror {
             .then(|| head.trim_start_matches("refs/heads/").into()))
     }
 
-    /// Compares the state before the fetch with the one now, and keeps what
-    /// would be lost.
-    fn settle(&self, now: &str) -> Result<Vec<String>> {
-        let file = self.dir.join(BEFORE);
-        let Ok(before) = fs::read_to_string(&file) else {
-            return Ok(vec![]);
-        };
+    /// Compares the names before with those now, and keeps what would be lost.
+    fn settle(&self, before: &Refs, now: &str) -> Result<Vec<String>> {
         let here = self.refs()?;
         let mut kept = vec![];
-        for line in before.lines() {
-            let Some((hash, name)) = line.split_once(' ') else {
-                continue;
-            };
+        for (name, hash) in before {
             let gone = match here.get(name) {
                 Some(h) if h == hash => false,
                 Some(h) => !self.contains(h, hash)?,
@@ -229,7 +371,6 @@ impl Mirror {
                 kept.push(short.to_string());
             }
         }
-        fs::remove_file(file)?;
         Ok(kept)
     }
 
@@ -282,6 +423,16 @@ impl Mirror {
     }
 }
 
+/// Git in this folder, with nothing from the person's own setup.
+pub(crate) fn quiet(dir: &Path) -> Command {
+    Mirror {
+        dir: dir.into(),
+        url: String::new(),
+        token: None,
+    }
+    .git()
+}
+
 /// What is mirrored. `refs/pull/N/merge` is made up by GitHub and changes by itself.
 fn ours(name: &str) -> bool {
     ["refs/heads/", "refs/tags/", "refs/notes/"]
@@ -290,22 +441,14 @@ fn ours(name: &str) -> bool {
         || (name.starts_with("refs/pull/") && name.ends_with("/head"))
 }
 
-fn host(url: &str) -> Option<String> {
+pub(crate) fn host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let h = rest.split('/').next()?;
     (!h.is_empty() && !h.contains('@')).then(|| format!("https://{h}/"))
 }
 
-fn write(path: &Path, text: &str) -> Result<()> {
-    let half = path.with_extension("half");
-    let mut f = fs::File::create(&half)?;
-    std::io::Write::write_all(&mut f, text.as_bytes())?;
-    f.sync_all()?;
-    Ok(fs::rename(half, path)?)
-}
-
 /// Git's words as something a person can act on.
-fn said(text: &str) -> Error {
+pub(crate) fn said(text: &str) -> Error {
     let has = |s: &str| text.contains(s);
     if has("xcode-select") || has("command line tools") {
         return Error("git is missing on this Mac. Install Apple's Command Line Tools.".into());
