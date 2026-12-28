@@ -20,6 +20,7 @@ pub mod settings;
 pub mod shelf;
 pub mod signin;
 pub mod story;
+pub mod twin;
 pub mod vault;
 pub mod window;
 
@@ -40,3 +41,5 @@ mod tests_github;
 mod tests_google;
 #[cfg(test)]
 mod tests_run;
+#[cfg(test)]
+mod tests_twin;

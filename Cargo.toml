@@ -1,6 +1,6 @@
 [package]
 name = "twingit"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Backs up every GitHub account you have, encrypted, to storage you own. Free, open source, for Mac, in Rust."
 authors = ["Sachin Sharma <https://sachinsharma.dev>"]

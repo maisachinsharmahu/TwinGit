@@ -134,6 +134,77 @@ impl Mirror {
         Ok(Change { changed, rescued })
     }
 
+    /// Sends everything to `url`, a copy of our own making, and asks what
+    /// arrived. Lost states go first, so a branch that GitHub no longer has
+    /// may go there too. Gives the main branch.
+    pub fn send(&self) -> Result<Option<String>> {
+        let lost: Vec<_> = self
+            .rescued()?
+            .into_iter()
+            .map(|(_, n, h)| (n, h))
+            .collect();
+        if !lost.is_empty() {
+            self.run(&[
+                "push",
+                "--quiet",
+                "--",
+                &self.url,
+                "+refs/vault/*:refs/vault/*",
+            ])?;
+        }
+        let mine = |n: &str| n.starts_with("refs/heads/") || n.starts_with("refs/tags/");
+        let far = || -> Result<Refs> {
+            let text = self.run(&["ls-remote", "--", &self.url])?;
+            Ok(text
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .filter(|(_, n)| mine(n) && !n.ends_with("^{}"))
+                .map(|(h, n)| (n.into(), h.into()))
+                .collect())
+        };
+        let mut here = self.refs()?;
+        here.retain(|n, _| mine(n));
+        let there = far()?;
+        // Only what lies safely under the lost ones; anything else stays.
+        let gone = |n: &str, h: &str| {
+            !here.contains_key(n)
+                && lost
+                    .iter()
+                    .any(|(l, x)| x == h && Some(l.as_str()) == n.strip_prefix("refs/"))
+        };
+        let drop: Vec<String> = there
+            .iter()
+            .filter(|(n, h)| gone(n, h))
+            .map(|(n, _)| format!(":{n}"))
+            .collect();
+        for some in drop.chunks(200) {
+            let mut args = vec!["push", "--quiet", "--", self.url.as_str()];
+            args.extend(some.iter().map(String::as_str));
+            // The main branch cannot go before another takes its place. It
+            // goes with the next change.
+            let _ = self.run(&args);
+        }
+        if !here.is_empty() {
+            self.run(&[
+                "push",
+                "--quiet",
+                "--",
+                &self.url,
+                "+refs/heads/*:refs/heads/*",
+                "+refs/tags/*:refs/tags/*",
+            ])?;
+        }
+        let there = far()?;
+        if here.iter().any(|(n, h)| there.get(n) != Some(h)) {
+            return fail("Not every branch arrived in the copy.");
+        }
+        let head = self.run(&["symbolic-ref", "HEAD"])?;
+        let head = head.trim();
+        Ok(here
+            .contains_key(head)
+            .then(|| head.trim_start_matches("refs/heads/").into()))
+    }
+
     /// Compares the state before the fetch with the one now, and keeps what
     /// would be lost.
     fn settle(&self, now: &str) -> Result<Vec<String>> {
@@ -244,6 +315,15 @@ fn said(text: &str) -> Error {
         || has("error: 404")
     {
         return Error("The repository is no longer there, or this account may not see it.".into());
+    }
+    if has("without `workflow` scope") || has("refusing to allow") {
+        return Error(
+            "This sign-in may not save GitHub Actions files. Sign in to the second account again."
+                .into(),
+        );
+    }
+    if has("GH001") || has("exceeds GitHub's file size limit") {
+        return Error("GitHub takes no file over 100 MB. The vault has it.".into());
     }
     if has("Authentication failed")
         || has("could not read Username")

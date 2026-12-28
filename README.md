@@ -26,6 +26,7 @@ More at [twingit.sachinsharma.dev](https://twingit.sachinsharma.dev).
 - **What GitHub throws away:** commits lost to a force-push, deleted branches, deleted repositories
 - **The talk:** issues, pull requests, comments, reviews, labels, milestones
 - **Releases** with their files
+- **A second copy on GitHub, if you want one:** private copies of your own repositories in another account of yours, with all branches and tags. Actions are off there. It is the only account TwinGit writes to
 - **What GitHub never had:** `.env` files, uncommitted changes, branches and stashes you never pushed
 
 Your forks and the repositories others share with you are included; both can be switched off. The copies it works with stay on a disk you choose, so that every run fetches only what is new.
@@ -42,7 +43,7 @@ It cannot save the values of Actions secrets, because GitHub gives them to nobod
 - **Your phone holds the key.** Scan one picture with Google Authenticator. On a new Mac, show its export to the camera and the backup opens.
 - **You are never locked in.** `restic` opens the backup with your recovery key, without TwinGit.
 - **It proves itself.** With every run it brings one repository back out of the backup and has git check it.
-- **It only reads.** It never changes anything on GitHub, asks one question after another, and waits when GitHub says so.
+- **It only reads the accounts it backs up.** It never changes anything there, asks one question after another, and waits when GitHub says so.
 
 ## Without TwinGit
 ```sh

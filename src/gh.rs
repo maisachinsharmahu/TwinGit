@@ -76,7 +76,14 @@ impl Gh {
 
     /// Signs in through GitHub's page and gives the token back. This happens in
     /// a folder of its own, so the person's own `gh` stays exactly as it is.
-    pub fn sign_in(&self, home: &Path, leave: &AtomicBool, say: &dyn Fn(&str)) -> Result<String> {
+    /// `rights`: what it asks for besides gh's usual ones.
+    pub fn sign_in(
+        &self,
+        home: &Path,
+        rights: &[&str],
+        leave: &AtomicBool,
+        say: &dyn Fn(&str),
+    ) -> Result<String> {
         let dir = Aside::new(home)?;
         let own = |c: &mut Command| {
             c.env("GH_CONFIG_DIR", &dir.0)
@@ -92,6 +99,7 @@ impl Gh {
                 "--skip-ssh-key",
                 "--insecure-storage",
             ])
+            .args(rights.iter().flat_map(|r| ["--scopes", r]))
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()?;
@@ -264,7 +272,7 @@ mod tests {
         let gh = fetch(&home).unwrap();
         let leave = AtomicBool::new(false);
         let seen = std::sync::Mutex::new(String::new());
-        let r = gh.sign_in(&home, &leave, &|c| {
+        let r = gh.sign_in(&home, &["workflow"], &leave, &|c| {
             *seen.lock().unwrap() = c.into();
             leave.store(true, Ordering::SeqCst);
         });

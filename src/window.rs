@@ -5,7 +5,7 @@ use crate::error::fail;
 use crate::google::{self, Door, Login};
 use crate::run::{round, State, KEY};
 use crate::schedule::Schedule;
-use crate::settings::{home, Account, Place, Settings};
+use crate::settings::{home, Account, Place, Settings, Twin};
 use crate::shelf::{self, Shelf};
 use crate::signin::{self, Answer};
 use crate::vault::{Vault, GITHUB};
@@ -120,7 +120,9 @@ define_class!(
             // At once and in order: a sign-in started right after it must not be left.
             match v["cmd"].as_str() {
                 Some("leave") => LEAVE.store(true, SeqCst),
-                Some("signin" | "drive" | "join-phone") => LEAVE.store(false, SeqCst),
+                Some("signin" | "drive" | "join-phone" | "twin-signin") => {
+                    LEAVE.store(false, SeqCst)
+                }
                 _ => {}
             }
             std::thread::spawn(move || {
@@ -247,6 +249,9 @@ fn everything(home: &Path) -> Result<Value> {
             v
         })
         .collect();
+    let twin = set.twin.as_ref().map(
+        |t| json!({ "kind": "github", "login": t.login, "id": t.id(), "health": state.places.get(&t.id()) }),
+    );
     let accounts: Vec<_> = set
         .accounts
         .iter()
@@ -261,7 +266,7 @@ fn everything(home: &Path) -> Result<Value> {
         .collect();
     Ok(json!({
         "now": now(), "today": crate::run::today(now()), "last": state.last, "repos": repos,
-        "places": places, "accounts": accounts, "folders": set.folders, "found": state.found,
+        "places": places, "twin": twin, "accounts": accounts, "folders": set.folders, "found": state.found,
         "rescues": state.rescues, "daily": set.daily, "when": set.when,
         "next": set.when.moments(now(), &TimeZone::system()).1, "keyNoted": set.key_noted,
         "running": RUNNING.load(SeqCst), "shelf": set.shelf(home),
@@ -345,6 +350,53 @@ fn settle(home: &Path, p: Place, typed: Option<&str>) -> Result<Value> {
     Ok(json!({ "there": there }))
 }
 
+/// Signs in through GitHub's own tool; it is fetched when it is missing.
+fn github_asks(home: &Path, rights: &[&str]) -> Result<String> {
+    let gh = match gh::find(home) {
+        Some(g) => g,
+        None => gh::fetch(home)?,
+    };
+    let say = |c: &str| {
+        send(
+            "code",
+            &json!({ "code": c, "page": "https://github.com/login/device" }),
+        )
+    };
+    gh.sign_in(home, rights, &LEAVE, &say)
+}
+
+/// Takes another GitHub account in as the second copy.
+fn second(home: &Path, token: &str) -> Result<Value> {
+    let hub = github::GitHub::new(Some(token.into()), &STOP);
+    let login = text(&hub.me()?, "login");
+    if !github::plain(&login) {
+        return fail("GitHub did not say whose sign-in this is.");
+    }
+    let mut set = Settings::read(home)?;
+    if set
+        .accounts
+        .iter()
+        .all(|a| a.login.eq_ignore_ascii_case(&login))
+    {
+        return fail(format!(
+            "{login} is the account that is backed up. In your browser, sign in to your other GitHub account first, then try again."
+        ));
+    }
+    let rights = hub.rights()?;
+    let has = |r: &str| rights.iter().any(|x| x == r);
+    if !rights.is_empty() && !(has("repo") && has("workflow")) {
+        return Ok(json!({ "needsRights": login }));
+    }
+    let twin = Twin {
+        login,
+        ..Default::default()
+    };
+    keychain::put(&format!("twin:{}", twin.login), token)?;
+    set.twin = Some(twin);
+    set.keep(home)?;
+    everything(home)
+}
+
 /// Asks in the browser and gives the lasting token.
 fn google_asks(c: &google::Client) -> Result<String> {
     let door = Door::open(c)?;
@@ -412,18 +464,7 @@ fn command(v: &Value) -> Result<Value> {
         }
         "signin" => {
             let Some(c) = signin::client() else {
-                // Through GitHub's own tool; it is fetched when it is missing.
-                let gh = match gh::find(&home) {
-                    Some(g) => g,
-                    None => gh::fetch(&home)?,
-                };
-                let say = |c: &str| {
-                    send(
-                        "code",
-                        &json!({ "code": c, "page": "https://github.com/login/device" }),
-                    )
-                };
-                return welcome(&home, &gh.sign_in(&home, &LEAVE, &say)?);
+                return welcome(&home, &github_asks(&home, &[])?);
             };
             let code = signin::begin(signin::SITE, c)?;
             send("code", &json!(code));
@@ -535,6 +576,17 @@ fn command(v: &Value) -> Result<Value> {
                 .flat_map(|s| phone::keys(s))
                 .collect();
             open_with(&home, &keys)
+        }
+        "twin" => {
+            let gh = gh::find(&home).ok_or(Error("gh is not on this Mac.".into()))?;
+            second(&home, &gh.token(&text(v, "login"))?)
+        }
+        "twin-signin" => second(&home, &github_asks(&home, &["workflow"])?),
+        "forget-twin" => {
+            if let Some(t) = Settings::read(&home)?.twin {
+                keychain::remove(&format!("twin:{}", t.login))?;
+            }
+            change(&|s| s.twin = None)
         }
         "forget-place" => change(&|s| s.places.retain(|p| v["place"] != p.id())),
 

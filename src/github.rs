@@ -100,6 +100,42 @@ impl<'a> GitHub<'a> {
     }
 
     fn ask(&self, url: &str, accept: &str, mark: Option<&str>) -> Result<Response<Body>> {
+        self.send(url, accept, mark, None)
+    }
+
+    /// Changes something. Only src/twin.rs does this.
+    pub fn tell(&self, way: &str, path: &str, body: &Value) -> Result<Value> {
+        let url = format!("{}/{path}", self.base);
+        let a = self.send(&url, "application/vnd.github+json", None, Some((way, body)))?;
+        if a.status() == 204 {
+            return Ok(Value::Null);
+        }
+        a.into_body().read_json().map_err(offline)
+    }
+
+    /// What this sign-in may do. Empty when GitHub does not say.
+    pub fn rights(&self) -> Result<Vec<String>> {
+        let a = self.ask(
+            &format!("{}/user", self.base),
+            "application/vnd.github+json",
+            None,
+        )?;
+        let all = a.headers().get("x-oauth-scopes");
+        let all = all.and_then(|h| h.to_str().ok()).unwrap_or("");
+        Ok(all
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect())
+    }
+
+    fn send(
+        &self,
+        url: &str,
+        accept: &str,
+        mark: Option<&str>,
+        change: Option<(&str, &Value)>,
+    ) -> Result<Response<Body>> {
         // Next pages are named by the answer. The token goes only to GitHub.
         if !url.starts_with(&format!("{}/", self.base)) {
             return fail("GitHub sent an address that is not its own.");
@@ -108,20 +144,35 @@ impl<'a> GitHub<'a> {
             if self.stop.load(Ordering::Relaxed) {
                 return fail("Stopped.");
             }
-            let mut q = self
-                .agent
-                .get(url)
-                .header("Accept", accept)
-                .header("X-GitHub-Api-Version", "2022-11-28");
+            let mut heads = vec![
+                ("Accept", accept.to_string()),
+                ("X-GitHub-Api-Version", "2022-11-28".into()),
+            ];
             if let Some(t) = &self.token {
-                q = q.header("Authorization", format!("Bearer {t}"));
+                heads.push(("Authorization", format!("Bearer {t}")));
             }
             if let Some(m) = mark {
-                q = q.header("If-None-Match", m);
+                heads.push(("If-None-Match", m.into()));
             }
-            let answer = match q.call() {
+            let got = match change {
+                None => {
+                    let q = self.agent.get(url);
+                    heads.iter().fold(q, |q, (k, v)| q.header(*k, v)).call()
+                }
+                Some((way, body)) => {
+                    let q = match way {
+                        "PUT" => self.agent.put(url),
+                        "PATCH" => self.agent.patch(url),
+                        _ => self.agent.post(url),
+                    };
+                    let q = heads.iter().fold(q, |q, (k, v)| q.header(*k, v));
+                    q.send_json(body)
+                }
+            };
+            let answer = match got {
                 Ok(a) => a,
-                Err(_) if turn < 2 => {
+                // A change may have arrived although the answer did not.
+                Err(_) if turn < 2 && change.is_none() => {
                     self.wait(Duration::from_secs(2 << turn))?;
                     continue;
                 }
@@ -144,7 +195,7 @@ impl<'a> GitHub<'a> {
                     )
                 }
                 (429, _) => Some(60),
-                (500..=599, _) if turn < 3 => Some(3 << turn),
+                (500..=599, _) if turn < 3 && change.is_none() => Some(3 << turn),
                 _ => None,
             };
             if let Some(s) = pause {

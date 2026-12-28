@@ -61,11 +61,27 @@ pub struct Rescue {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "step", rename_all = "lowercase")]
 pub enum Step {
-    Asking { account: String },
-    Repo { name: String, at: usize, of: usize },
+    Asking {
+        account: String,
+    },
+    Repo {
+        name: String,
+        at: usize,
+        of: usize,
+    },
+    Twin {
+        account: String,
+        name: String,
+        at: usize,
+        of: usize,
+    },
     Mac,
-    Saving { place: String },
-    Proving { name: String },
+    Saving {
+        place: String,
+    },
+    Proving {
+        name: String,
+    },
 }
 
 impl State {
@@ -141,7 +157,11 @@ pub fn need(home: &Path, secrets: &Secrets, stop: &AtomicBool) -> Result<(u64, u
     for a in set.accounts.iter().filter(|a| !a.lost) {
         for r in hub(a, secrets, stop)?.repos()? {
             let here = index.0.get(&r.id).is_some_and(|e| e.good > 0);
-            if counts(a, &r) && !here && !a.skip.contains(&r.id) {
+            if counts(a, &r)
+                && !crate::twin::is_copy(home, &set, &r)
+                && !here
+                && !a.skip.contains(&r.id)
+            {
                 sizes.insert(r.id, r.size * 1024);
             }
         }
@@ -221,6 +241,9 @@ pub fn round(
             let hub = hub(a, secrets, stop)?;
             let mut list = hub.repos()?;
             list.retain(|r| {
+                if crate::twin::is_copy(home, &set, r) {
+                    return false;
+                }
                 // Known ones stay in the list, so that nobody thinks they are gone.
                 index.0.contains_key(&r.id) || counts(a, r)
             });
@@ -350,7 +373,36 @@ pub fn round(
     }
     let _ = fs::remove_dir_all(&mac);
 
-    // 5. The proof: the one that waited longest.
+    // 5. The second copy on GitHub. The vault has everything by now.
+    if let Some(t) = set.twin.as_ref().filter(|_| !stop.load(Ordering::Relaxed)) {
+        let save = || {
+            let token = secrets(&format!("twin:{}", t.login))?
+                .ok_or(Error(crate::github::SIGN_IN.into()))?;
+            let mut hub = GitHub::new(Some(token), stop);
+            hub.base = t.api.clone();
+            crate::twin::round(home, &set, t, &hub, &shelf, &index, &|name, at, of| {
+                say(Step::Twin {
+                    account: t.login.clone(),
+                    name: name.into(),
+                    at,
+                    of,
+                })
+            })
+        };
+        let h = state.places.entry(t.id()).or_default();
+        match save() {
+            Ok(()) => {
+                *h = Health {
+                    good: sec,
+                    error: None,
+                }
+            }
+            Err(e) if e.0 == "Stopped." => {}
+            Err(e) => h.error = Some(e.0),
+        }
+    }
+
+    // 6. The proof: the one that waited longest.
     if let (Some((v, d)), false) = (&good, stop.load(Ordering::Relaxed)) {
         let old = |e: &&Entry| state.proved.get(&e.repo.id).copied().unwrap_or(0);
         let next = index

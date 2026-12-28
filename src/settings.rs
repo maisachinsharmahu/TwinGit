@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub struct Settings {
     pub accounts: Vec<Account>,
     pub places: Vec<Place>,
+    /// Another GitHub account that holds a second copy.
+    pub twin: Option<Twin>,
     /// Where the plain copies lie. Empty: beside the settings.
     pub shelf: Option<PathBuf>,
     /// Project folders on this Mac, for `.env` files and work not pushed.
@@ -53,6 +55,30 @@ impl Default for Account {
             skip: vec![],
             lost: false,
         }
+    }
+}
+
+/// The sign-in lies in the Keychain under `twin:<login>`, apart from those
+/// that only read.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Twin {
+    pub login: String,
+    pub api: String,
+    pub site: String,
+}
+impl Default for Twin {
+    fn default() -> Self {
+        Twin {
+            login: String::new(),
+            api: github::API.into(),
+            site: "https://github.com".into(),
+        }
+    }
+}
+impl Twin {
+    pub fn id(&self) -> String {
+        format!("github:{}", self.login)
     }
 }
 

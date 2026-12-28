@@ -91,9 +91,11 @@ const soon = t => {
   const d = new Date(t * 1000), n = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(app.s.now * 1000).setHours(0, 0, 0, 0)) / 864e5);
   return (n < 1 ? "Today" : n === 1 ? "Tomorrow" : n < 7 ? DAYS[(d.getDay() + 6) % 7] : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })) + ", " + hour(d);
 };
-const placeName = p => p.kind === "drive" ? "Google Drive" : p.path.startsWith("/Volumes/") ? p.path.split("/")[2] : "This Mac";
-const placeWhere = p => p.kind === "drive" ? p.email : p.path;
-const placePic = (p, size) => p.kind === "drive" ? gdrive(size * .74) : pic(p.path.startsWith("/Volumes/") ? "disk" : "laptop", size);
+/** Every copy there is: the full backups and the one on GitHub. */
+const kept = () => [...app.s.places, ...(app.s.twin ? [app.s.twin] : [])];
+const placeName = p => p.kind === "github" ? "Another GitHub" : p.kind === "drive" ? "Google Drive" : p.path.startsWith("/Volumes/") ? p.path.split("/")[2] : "This Mac";
+const placeWhere = p => p.kind === "github" ? p.login : p.kind === "drive" ? p.email : p.path;
+const placePic = (p, size) => p.kind === "github" ? hub(size * .7) : p.kind === "drive" ? gdrive(size * .74) : pic(p.path.startsWith("/Volumes/") ? "disk" : "laptop", size);
 const active = r => !r.gone && app.s.accounts.some(a => a.login === r.account && !a.lost && !a.skip.includes(r.id));
 const branch = w => w.replace(/^(wiki )?(heads|tags)\//, "$1");
 
@@ -111,6 +113,8 @@ function needs() {
     const e = p.health && p.health.error;
     if (e) add(`${placeName(p)}: ${e}`, e.includes("Sign in") ? "Sign in" : "Try again", e.includes("Sign in") ? addDrive : run);
   }
+  const te = s.twin?.health?.error;
+  if (te) add(`Second copy on GitHub: ${te}`, /sign[- ]in/i.test(te) ? "Sign in" : "Try again", /sign[- ]in/i.test(te) ? twinPage : run);
   const bad = s.repos.filter(r => r.error && active(r));
   const tight = bad.filter(r => r.error.startsWith("Too little space"));
   if (tight.length) add(`${many(tight.length, "repository does", "repositories do")} not fit on the disk with the working copies.`, "Choose a disk", moveShelf);
@@ -118,7 +122,7 @@ function needs() {
   if (s.last && s.now - s.last > { hour: 1, day: 3, week: 10, month: 35 }[s.when.every] * day && !all.length) add(`The last backup is from ${ago(s.last)}.`, "Back up now", run);
   if (!s.keyNoted) add("Your recovery key is only on this Mac. Without it nobody can open the backup.", "Save it", showKey);
   if (!s.daily) add("Backups do not run by themselves yet.", "Choose a time", () => go("settings"), true);
-  if (s.places.length === 1) add("A second place, somewhere else, also protects your work from fire and theft.", "Add a place", addPlace, true);
+  if (kept().length === 1) add("A second place, somewhere else, also protects your work from fire and theft.", "Add a place", addPlace, true);
   return all;
 }
 
@@ -162,7 +166,7 @@ function draw() {
   root.replaceChildren(h("div.frame", {},
     h("aside", {}, h("div.lights"), h("div.brand", {}, pic("logo", 28), "TwinGit"), nav,
       h("div.group", {}, h("h3", {}, "Accounts"), s.accounts.map(a => h("button.who", { onclick: () => { app.only = a.login; go("repos"); } }, face(a, 22), h("span.cut.grow", {}, a.login), dot(a.lost ? "off" : a.health?.error)))),
-      h("div.group", {}, h("h3", {}, "Saved to"), s.places.map(p => h("button.who", { onclick: () => go("settings") }, h("span", { style: "width:22px;display:grid;place-items:center" }, placePic(p, 24)), h("span.cut.grow", {}, placeName(p)), dot(p.health?.error)))),
+      h("div.group", {}, h("h3", {}, "Saved to"), kept().map(p => h("button.who", { onclick: () => go("settings") }, h("span", { style: "width:22px;display:grid;place-items:center" }, placePic(p, 24)), h("span.cut.grow", {}, placeName(p)), dot(p.health?.error)))),
       h("button.next", { onclick: () => go("settings") }, icon("clock", 20), h("span", {}, h("b", {}, s.daily ? soon(s.next) : "By hand only"), h("span.soft", {}, "Next backup")))),
     h("div.body", {}, title, main)));
   main.replaceChildren(...[page()].flat());
@@ -180,9 +184,9 @@ app.refresh = () => { app.fresh = true; draw(); };
 function progress() {
   const b = app.busy, place = app.s.places.find(p => p.id === b.place);
   return {
-    text: { asking: `Asking GitHub about ${b.account}`, repo: b.name, mac: "Reading your projects", saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
-    small: b.step === "repo" ? `${b.at} of ${b.of} repositories` : { asking: "Looking for changes", mac: ".env files and work not pushed", saving: "Only what is new", proving: "To be sure it can come back" }[b.step] || "",
-    part: { asking: 2, repo: 4 + 76 * b.at / (b.of || 1), mac: 82, saving: 88, proving: 96 }[b.step] || 1,
+    text: { asking: `Asking GitHub about ${b.account}`, repo: b.name, mac: "Reading your projects", twin: `Copying ${b.name} to ${b.account}`, saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
+    small: ["repo", "twin"].includes(b.step) ? `${b.at} of ${b.of} repositories` : { asking: "Looking for changes", mac: ".env files and work not pushed", saving: "Only what is new", proving: "To be sure it can come back" }[b.step] || "",
+    part: { asking: 2, repo: 4 + 76 * b.at / (b.of || 1), mac: 82, saving: 86, twin: 88 + 7 * b.at / (b.of || 1), proving: 96 }[b.step] || 1,
   };
 }
 /** Puts the progress where it is shown, without drawing the page again. */
@@ -230,10 +234,10 @@ function flow(wide, tall, start) {
     e.style.cssText += `top:${put(n, i) + line}px;width:${side}px;${left ? "left" : "right"}:${start ? 0 : 24}px`;
     return e;
   };
-  const known = some(s.accounts, 3), kept = some(s.places, 3);
+  const known = some(s.accounts, 3), to = some(kept(), 3);
   const left = known.length ? known.map((a, i) => node(1, known.length, i, typeof a === "number" ? h("button.node", { onclick: () => go("settings") }, h("b", {}, `${a} more`)) : h("button.node", { onclick: () => { app.only = a.login; go("repos"); } }, face(a, 30), h("span.cut.grow", {}, h("b.cut", {}, a.login), h("small", {}, a.lost ? "Frozen" : start ? "Connected" : many(s.repos.filter(r => r.account === a.login).length, "repository", "repositories"))), dot(a.lost ? "off" : a.health?.error))))
     : [node(1, 1, 0, h("div.node.hollow", {}, hub(28), h("span", {}, "Your GitHub")))];
-  const right = kept.length ? kept.map((p, i) => node(0, kept.length, i, typeof p === "number" ? h("button.node", { onclick: () => go("settings") }, h("b", {}, `${p} more`)) : h("button.node", { onclick: () => go("settings") }, placePic(p, 34), h("span.cut.grow", {}, h("b.cut", {}, placeName(p)), h("small.cut", {}, p.health?.good ? ago(p.health.good).replace(/^./, c => c.toUpperCase()) : "Ready")), dot(p.health?.error))))
+  const right = to.length ? to.map((p, i) => node(0, to.length, i, typeof p === "number" ? h("button.node", { onclick: () => go("settings") }, h("b", {}, `${p} more`)) : h("button.node", { onclick: () => go("settings") }, placePic(p, 34), h("span.cut.grow", {}, h("b.cut", {}, placeName(p)), h("small.cut", {}, p.health?.good ? ago(p.health.good).replace(/^./, c => c.toUpperCase()) : "Ready")), dot(p.health?.error))))
     : [node(0, 1, 0, h("div.node.hollow", {}, pic("disk", 34), h("span", {}, "Your disk or Drive")))];
   const edge = side + (start ? 0 : 24), half = wide / 2, x = 78, gap = (half - x - edge) / 2;
   const beams = (n, on, isLeft) => Array.from({ length: n }, (_, i) => {
@@ -243,7 +247,7 @@ function flow(wide, tall, start) {
   }).join("");
   const bad = !start && needs().some(n => !n.mild);
   return h(`div.flow${start ? "" : ".card"}${app.busy ? ".busy" : ""}`, { style: `height:${tall}px` },
-    drawn(`0 0 ${wide} ${tall}`, beams(left.length, s.accounts.length, true) + beams(right.length, s.places.length, false), wide, tall), left, right,
+    drawn(`0 0 ${wide} ${tall}`, beams(left.length, s.accounts.length, true) + beams(right.length, kept().length, false), wide, tall), left, right,
     h(`div.hub${bad ? ".warn" : ""}`, { style: `top:${mid + line - 74}px` }, h("div.round", {}, drawn("0 0 148 148", `<circle cx="74" cy="74" r="70"/><circle cx="74" cy="74" r="70" pathLength="100" style="stroke-dashoffset:${start ? 100 - 25 * steps().filter(Boolean).length : 0}"/>`, 148), pic("vault", 104)),
       start ? "" : [h("h1.cut", {}, bad ? "Something needs you" : "Everything is safe"), h("p.cut", {}, `Last backup ${ago(s.last)}`)]));
 }
@@ -478,7 +482,9 @@ function settings() {
     h("div", { style: "display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-content:start;min-width:0" },
       h("section.card.pad", {}, h("div.head", {}, h("h2.grow", {}, "Where it is saved"), h("button.may", { onclick: addPlace }, icon("add", 15), "Add")),
         s.places.map(p => h("div.line", {}, h("span", { style: "width:38px;display:grid;place-items:center" }, placePic(p, 42)), h("div.grow.cut", {}, h("b", { style: "font-weight:600" }, placeName(p)), h("small.cut", {}, placeWhere(p)), state(p.health)),
-          h("button.quiet", { onclick: () => sure(`Stop using ${placeName(p)}?`, "The backup that is there stays, and your key still opens it.", "Stop", () => change("forget-place", { place: p.id })) }, "Remove")))),
+          h("button.quiet", { onclick: () => sure(`Stop using ${placeName(p)}?`, "The backup that is there stays, and your key still opens it.", "Stop", () => change("forget-place", { place: p.id })) }, "Remove"))),
+        s.twin ? h("div.line", {}, h("span", { style: "width:38px;display:grid;place-items:center" }, hub(32)), h("div.grow.cut", {}, h("b", { style: "font-weight:600" }, "Another GitHub"), h("small.cut", {}, `${s.twin.login}, private copies of your code`), state(s.twin.health)),
+          h("button.quiet", { onclick: () => sure(`Stop copying to ${s.twin.login}?`, "The copies that are there stay.", "Stop", () => change("forget-twin")) }, "Remove")) : ""),
       h("section.card.pad", {}, h("div.head", { style: "margin:0" }, pic("clock", 40), h("h2", {}, "When it runs")), times()),
       h("section.card.pad", {}, h("div.line", { style: "padding-top:0" }, pic("key", 44), h("div.grow", {}, h("h2", {}, "Recovery key"), h("small", {}, "Opens your backup on any Mac, even without TwinGit.")), h("button.may", { onclick: showKey }, "Show")),
         h("div.line", { style: "padding-bottom:0" }, h("span", { style: "width:44px;display:grid;place-items:center" }, pic("disk", 40)), h("div.grow.cut", {}, h("h2", {}, "Working copies"), h("small.cut", { title: s.shelf }, s.shelf)), h("button.may", { onclick: moveShelf }, "Move"))))));
@@ -513,13 +519,13 @@ function times() {
 }
 
 /* The first start: four steps on the left, the story of the app on the right. */
-const steps = () => [!!app.s.accounts.length && !app.adding, !!app.s.places.length, app.s.keyNoted, !!app.s.last];
+const steps = () => [!!app.s.accounts.length && !app.adding, !!app.s.places.length && !app.placing, app.s.keyNoted, !!app.s.last];
 const grey = (name, size, cls) => h(`img${cls ? "." + cls : ""}`, { src: ART[name + "Grey"], width: size, height: size, alt: "", draggable: "false" });
 function first() {
   const s = app.s, on = steps(), at = on.indexOf(false), was = app.at;
   app.at = at;
   document.documentElement.classList.add("begin");
-  const names = [["Sign in to GitHub", s.accounts.map(a => a.login).join(", ")], ["Choose where the copy goes", s.places.map(placeName).join(", ")], ["Put your key on your phone", "Your key is safe"], ["Make the first copy", "First copy made"]];
+  const names = [["Sign in to GitHub", s.accounts.map(a => a.login).join(", ")], ["Choose where the copy goes", [...s.places.map(placeName), ...(s.twin ? [`GitHub (${s.twin.login})`] : [])].join(", ")], ["Put your key on your phone", "Your key is safe"], ["Make the first copy", "First copy made"]];
   const open = () => [stepAccounts, stepPlace, stepKey, stepRun][at]().slice(app.busy ? 0 : 1);
   root.replaceChildren(h(`div.first${was === undefined ? ".fresh" : ""}`, {}, h("div.drag"),
     h("div.start", {}, h("div.brand", {}, pic("logo", 26), "TwinGit"), h("h1", {}, "If GitHub closes your account tonight, you lose nothing."),
@@ -564,7 +570,7 @@ function stepAccounts() {
   const g = app.gh, on = app.chosen;
   const other = [h("button.word", { onclick: signIn }, g?.accounts.length ? "Another account" : "Sign in"), h("button.word", { onclick: token }, "Use a token")];
   if (!g) return [h("h2", {}, "Connect GitHub"), h("p", {}, "Looking for accounts on this Mac.")];
-  if (!g.accounts.length) return [h("h2", {}, "Connect GitHub"), h("p", {}, "GitHub shows a page where you type a short code. TwinGit only reads and never changes anything there."),
+  if (!g.accounts.length) return [h("h2", {}, "Connect GitHub"), h("p", {}, "GitHub shows a page where you type a short code. TwinGit only reads from it and never changes anything there."),
     h("div.foot", {}, h("button.do.large", { onclick: signIn }, hub(18), "Sign in with GitHub"), other[1])];
   const names = [...on];
   return [h("h2", {}, "Which accounts?"), h("p", {}, "Found on this Mac. TwinGit only reads, it never changes anything."),
@@ -579,9 +585,45 @@ function stepAccounts() {
       }
     } }, names.length ? "Continue" : "Choose one"), other)];
 }
-const placeChoices = () => h("div.choices", {}, h("button.choice", { onclick: addFolder }, pic("disk", 56), h("span", {}, h("b", {}, "A disk or folder"), h("small", {}, "An external disk is best."))),
-  h("button.choice", { onclick: app.s.google ? addDrive : () => tell("This build has no Google sign-in yet. Until then, a disk or folder works.", "Google Drive is not ready", null) }, h("span", { style: "width:56px;height:56px;display:grid;place-items:center" }, gdrive(40)), h("span", {}, h("b", {}, "Google Drive"), h("small", {}, app.s.google ? "TwinGit sees only its own files there." : "Not in this build yet"))));
-const stepPlace = () => [h("h2", {}, "Where should the copy go?"), h("p", {}, "You can add a second place later."), placeChoices(), app.s.accounts.length ? h("div.foot", {}, h("button.word", { onclick: signIn }, "Add another GitHub account")) : ""];
+/** All that may hold a copy. At the start more than one can be chosen. */
+function placeChoices() {
+  const s = app.s, drive = s.places.find(p => p.kind === "drive"), disk = s.places.find(p => p.kind !== "drive"), t = s.twin;
+  const one = (on, art, name, text, act) => h(`button.choice${on ? ".on" : ""}`, { onclick: act }, h("span.art", {}, art), h("span.cut", {}, h("b.cut", {}, name), h("small", {}, text)), on ? h("span.tick", {}, icon("check", 13)) : "");
+  return h("div.choices", {},
+    one(disk, pic("disk", 50), disk ? placeName(disk) : "A disk or folder", disk ? "The full backup, encrypted." : "An external disk is best.", addFolder),
+    one(drive, gdrive(38), "Google Drive", drive ? "The full backup, encrypted." : s.google ? "TwinGit sees only its own files." : "Not in this build yet", s.google ? addDrive : () => tell("This build has no Google sign-in yet. Until then, a disk or folder works.", "Google Drive is not ready", null)),
+    one(t, hub(38), t ? t.login : "Another GitHub", t ? "Private copies of your code." : "Private copies of your code.", addTwin));
+}
+/** Another account of theirs: the only one that TwinGit writes to. */
+async function addTwin() {
+  const g = await app.call("gh").catch(() => ({ accounts: [] })), have = app.s.accounts.map(a => a.login.toLowerCase());
+  const free = g.accounts.filter(l => l !== app.s.twin?.login && !(have.length === 1 && have[0] === l.toLowerCase()));
+  const use = l => app.call("twin", { login: l }).then(twinned, tell);
+  box(hub(38), h("h2", {}, "A second copy on GitHub"),
+    h("p", {}, "Every repository you own also goes into another account of yours, as a private copy with all branches and tags. This is the only account TwinGit writes to."),
+    h("p", { style: "margin-top:8px" }, "It is not encrypted there, and issues stay in the full backup. GitHub allows one free account per person and may close both together, so keep a disk or Drive as well."),
+    free.length ? h("div.choices", {}, free.map(l => h("button.choice", { onclick: () => use(l) }, face({ login: l, face: app.faces?.[l] }, 32), h("b", {}, l)))) : "",
+    buttons(h("button.word", { onclick: twinPage }, free.length ? "Another account" : "Sign in on GitHub"), h("div.grow"), no()));
+}
+function twinned(r) {
+  if (r?.needsRights) return box(hub(38), h("h2", {}, `Let TwinGit write to ${r.needsRights}`), h("p", {}, "The sign-in on this Mac may not save every file. GitHub asks you once more. In your browser, be signed in to that account first."), buttons(h("div.grow"), no(), h("button.do", { onclick: twinPage }, "Go on")));
+  close();
+  load(r);
+}
+function twinPage() {
+  box(hub(38), h("h2", {}, "Sign in to the second account"), h("p", {}, "Asking GitHub for a code."), buttons(h("div.grow"), no()));
+  const mine = app.box;
+  app.codeFor = "twin";
+  app.call("twin-signin").then(r => app.box === mine ? twinned(r) : load(), e => app.box === mine && tell(e));
+}
+function stepPlace() {
+  // Stays open until Continue, so that a second one can be chosen.
+  app.placing = true;
+  const s = app.s, full = s.places.length;
+  return [h("h2", {}, ""), h("p", {}, "Choose one, or several. Each gets its own copy."), placeChoices(),
+    h("div.foot", {}, h("button.do.large", { disabled: !full, onclick: () => { app.placing = false; draw(); } }, "Continue"),
+      s.twin && !full ? h("span.soft", {}, "Also choose a disk or Drive. Only they keep everything.") : s.accounts.length ? h("button.word", { onclick: signIn }, "Add another GitHub account") : "")];
+}
 const stepKey = () => [h("h2", {}, ""), phoneParts(), h("div.foot", {}, h("span.soft", {}, "No authenticator?"), h("button.word", { onclick: keyFile }, "Download a file"), h("button.word", { onclick: showKey }, "Show the key"))];
 /** The picture to scan, and the digits that prove it arrived. */
 function phoneParts() {
@@ -677,14 +719,15 @@ async function signIn() {
 function page() {
   box(hub(38), h("h2", {}, "Sign in to GitHub"), h("p", {}, "Asking GitHub for a code. The first time, its official tool is fetched too."), buttons(h("button.word", { onclick: token }, "Use a token"), h("div.grow"), no()));
   const mine = app.box;
+  app.codeFor = "";
   app.call("signin").then(s => { if (app.box === mine) close(); load(s?.repos ? s : null); }, e => app.box === mine && tell(e));
 }
 app.code = c => {
   // The dialog may have been closed in the meantime.
   if (!app.box) return;
   app.box.firstChild.replaceChildren(hub(38), h("h2", {}, "Type this code on GitHub"),
-    h("p", {}, "To add a second account, sign in to that account in your browser first."), h("div.key.big", {}, c.code),
-    buttons(h("button.word", { onclick: token }, "Use a token"), h("div.grow"), no(), h("button.do", { onclick: () => app.call("open", { url: c.page }) }, "Open GitHub")));
+    h("p", {}, app.codeFor === "twin" ? "Your browser must be signed in to the second account, not to the one that is backed up." : "To add a second account, sign in to that account in your browser first."), h("div.key.big", {}, c.code),
+    buttons(app.codeFor === "twin" ? "" : h("button.word", { onclick: token }, "Use a token"), h("div.grow"), no(), h("button.do", { onclick: () => app.call("open", { url: c.page }) }, "Open GitHub")));
 };
 function token() {
   ask("Sign in with a token", "Make one on GitHub for all your repositories, with the right to read Contents, Issues, Pull requests and Metadata. It stays in your Keychain.", "github_pat_…", "Sign in",
@@ -692,7 +735,7 @@ function token() {
     h("button.word", { onclick: () => app.call("open", { url: "https://github.com/settings/personal-access-tokens/new" }) }, "Make a token"), hub(38));
 }
 function addPlace() {
-  box(null, h("h2", { style: "margin:0" }, "Add a place"), h("p", {}, "It gets the full backup, encrypted with the same key."), placeChoices(), buttons(h("div.grow"), no()));
+  box(null, h("h2", { style: "margin:0" }, "Add a place"), h("p", {}, "A disk and Drive get the full backup, encrypted with the same key."), placeChoices(), buttons(h("div.grow"), no()));
 }
 function placed(r) {
   if (r && r.needsKey) {
