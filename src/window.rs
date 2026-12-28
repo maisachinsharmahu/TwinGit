@@ -335,7 +335,8 @@ fn settle(home: &Path, p: Place, typed: Option<&str>) -> Result<Value> {
             );
         }
         keychain::put(KEY, &key)?;
-        set.key_noted = true;
+        // Only a key that came from the person proves that it is kept somewhere.
+        set.key_noted |= typed.is_some();
     } else {
         open(&key)?.create()?;
     }
