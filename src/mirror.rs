@@ -18,7 +18,7 @@ use std::sync::atomic::AtomicBool;
 /// Left by versions that kept whole copies: the state before a fetch.
 const BEFORE: &str = "twingit-before";
 /// The proof found a fault: everything is fetched again.
-const AGAIN: &str = "again";
+pub(crate) const AGAIN: &str = "again";
 
 pub struct Mirror {
     pub dir: PathBuf,

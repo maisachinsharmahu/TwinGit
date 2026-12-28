@@ -311,12 +311,42 @@ pub fn round(
                 .iter()
                 .any(|a| a.login == e.account && !a.skip.contains(&e.repo.id))
     };
-    let todo: Vec<u64> = index
+    let all: Vec<u64> = index
         .0
         .values()
         .filter(|e| wanted(e) && hubs.contains_key(&e.account))
         .map(|e| e.repo.id)
         .collect();
+    // GitHub's list says where something was pushed or set, and one more
+    // question where somebody wrote. The others need no look today. An hour
+    // more than needed: two clocks never agree.
+    let since = Timestamp::from_second(state.last - 3600).unwrap_or_default();
+    let since = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let mut talked = BTreeMap::new();
+    if state.last > 0 {
+        for (login, hub) in &hubs {
+            if let Ok(ids) = hub.talked(&since) {
+                talked.insert(login.clone(), ids);
+            }
+        }
+    }
+    let still = |e: &Entry| {
+        e.good > 0
+            && e.error.is_none()
+            && !e.repo.moved.is_empty()
+            && e.seen == e.repo.moved
+            && talked.get(&e.account).is_some_and(|t| !t.contains(&e.repo.id))
+            // Wikis and releases can change without a word in the list. So each
+            // is looked at every four to ten days, not all on the same one.
+            && sec - e.full < (4 + (e.repo.id % 7) as i64) * DAY
+            && shelf.whole(e)
+    };
+    let (same, todo): (Vec<u64>, Vec<u64>) = all.into_iter().partition(|id| still(&index.0[id]));
+    for id in same {
+        index.0.get_mut(&id).unwrap().good = sec;
+        state.mark(id, &day, Mark::Same);
+    }
+    shelf.keep(&index)?;
     let of = todo.len();
     let heavy: Vec<u64> = todo.iter().map(|id| weight(&index.0[id])).collect();
     let mut came = std::collections::VecDeque::new();
@@ -380,6 +410,7 @@ pub fn round(
             }
             Ok(_) => {
                 (e.good, e.error) = (sec, None);
+                (e.seen, e.full) = (e.repo.moved.clone(), sec);
                 Mark::Same
             }
             Err(x) if x.0 == "Stopped." => continue,
@@ -622,7 +653,8 @@ impl Store<'_> {
             return Ok(());
         }
         for n in &self.waiting {
-            index.0.get_mut(&n.id).unwrap().good = sec;
+            let e = index.0.get_mut(&n.id).unwrap();
+            (e.good, e.seen, e.full) = (sec, e.repo.moved.clone(), sec);
         }
         shelf::write(
             &self.out.join("known/index.json"),

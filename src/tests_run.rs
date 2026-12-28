@@ -376,6 +376,7 @@ fn real_github() {
         url: v["clone_url"].as_str().unwrap().into(),
         about: String::new(),
         lang: String::new(),
+        moved: String::new(),
     };
     let shelf = Shelf(t.0.join("shelf"));
     let mut i = Default::default();
@@ -741,4 +742,57 @@ fn real_older() {
         names += known.lines().count();
     }
     println!("{n} learned with {names} names");
+}
+
+#[test]
+fn what_did_not_move_is_not_asked() {
+    let l = Life::new("still");
+    let app = l.make(1, "app");
+    l.make(2, "site");
+    let push = |i: usize, when: &str| {
+        let mut all = l.repos.lock().unwrap();
+        all[i]["pushed_at"] = json!(when);
+        all[i]["updated_at"] = json!("2026-01-01T00:00:00Z");
+    };
+    push(0, "a");
+    push(1, "a");
+    let asked = || {
+        let mut a = l.hub.asked.lock().unwrap();
+        let n = |p: &str| a.iter().filter(|x| x.path.contains(p)).count();
+        let r = (n("asha/app"), n("asha/site"));
+        a.clear();
+        r
+    };
+    l.go().unwrap();
+    let (a, b) = asked();
+    assert!(a > 0 && b > 0);
+    let s = l.go().unwrap();
+    assert_eq!(asked(), (0, 0));
+    assert_eq!(s.accounts["asha"].error, None);
+    // A push is seen, and only there.
+    commit(&app, "two");
+    push(0, "b");
+    l.go().unwrap();
+    let (a, b) = asked();
+    assert!(a > 0 && b == 0);
+    let d = l.vault().days().unwrap();
+    let out = l.t.0.join("out");
+    l.vault()
+        .restore(&d.last().unwrap().id, "github.com/asha/app/code.git", &out)
+        .unwrap();
+    assert_eq!(git(&out, &["show", "main:f"]), "two");
+    // After a week and a half it is looked at anyway, and after a fault too.
+    let shelf = Shelf(l.home().join("known"));
+    let mut i = shelf.index().unwrap();
+    i.0.get_mut(&1).unwrap().full -= 11 * 86_400;
+    i.0.get_mut(&2).unwrap().error = Some("x".into());
+    shelf.keep(&i).unwrap();
+    l.go().unwrap();
+    let (a, b) = asked();
+    assert!(a > 0 && b > 0);
+    // The proof found a fault: it comes again without a push.
+    let k = l.home().join("known/github.com/asha/site/code.git/again");
+    fs::write(&k, "").unwrap();
+    l.go().unwrap();
+    assert!(asked().1 > 0 && !k.exists());
 }

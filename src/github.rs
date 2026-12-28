@@ -5,6 +5,7 @@ use crate::error::fail;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,6 +43,9 @@ pub struct Repo {
     /// The main language, as GitHub sees it.
     #[serde(default)]
     pub lang: String,
+    /// When something was last pushed or set, as GitHub says it in the list.
+    #[serde(default)]
+    pub moved: String,
 }
 
 /// An answer: `None` means unchanged since the given mark.
@@ -309,6 +313,17 @@ impl<'a> GitHub<'a> {
         Ok(list)
     }
 
+    /// The repositories where somebody wrote or changed an issue or a pull
+    /// request since then. All of them with one question.
+    pub fn talked(&self, since: &str) -> Result<BTreeSet<u64>> {
+        let mut ids = BTreeSet::new();
+        self.all(&format!("issues?filter=all&state=all&since={since}"), |v| {
+            ids.extend(v["repository"]["id"].as_u64());
+            Ok(true)
+        })?;
+        Ok(ids)
+    }
+
     /// Saves a file of a release. It appears under its name only when whole.
     pub fn file(&self, path: &str, size: u64, to: &Path) -> Result<()> {
         let answer = self.ask(
@@ -367,6 +382,11 @@ fn repo(v: &Value) -> Result<Repo> {
         url: text(&v["clone_url"]),
         about: text(&v["description"]),
         lang: text(&v["language"]),
+        moved: match (v["pushed_at"].as_str(), v["updated_at"].as_str()) {
+            (Some(p), Some(u)) => format!("{p} {u}"),
+            // Not told: then it is always looked at.
+            _ => String::new(),
+        },
     };
     if r.id == 0
         || !plain(&r.owner)

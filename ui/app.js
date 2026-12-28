@@ -184,8 +184,8 @@ app.refresh = () => { app.fresh = true; draw(); };
 function progress() {
   const b = app.busy, place = app.s.places.find(p => p.id === b.place);
   return {
-    text: { older: "Saving what is already here", asking: `Asking GitHub about ${b.account}`, repo: b.name, mac: "Reading your projects", twin: `Copying ${b.name} to ${b.account}`, saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
-    small: ["repo", "twin"].includes(b.step) ? `${b.at} of ${b.of} repositories` : { asking: "Looking for changes", mac: ".env files and work not pushed", saving: "Only what is new", proving: "To be sure it can come back" }[b.step] || "",
+    text: { older: "Saving what is already here", asking: `Asking GitHub about ${b.account}`, repo: (b.name || "").split("/").pop(), mac: "Reading your projects", twin: `Copying ${b.name} to ${b.account}`, saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
+    small: b.step === "repo" ? `Looking for changes, ${b.at} of ${b.of}` : b.step === "twin" ? `${b.at} of ${b.of} repositories` : { asking: "Looking for changes", mac: ".env files and work not pushed", saving: "Only what is new", proving: "To be sure it can come back" }[b.step] || "",
     sent: app.up ? `${app.up < 1e9 ? `${Math.round(app.up / 1e6)} MB` : `${(app.up / 1e9).toFixed(2)} GB`} sent to Google Drive` : "",
     part: { asking: 2, repo: 4 + 76 * b.at / (b.of || 1), mac: 82, saving: 86, twin: 88 + 7 * b.at / (b.of || 1), proving: 96 }[b.step] || 1,
   };

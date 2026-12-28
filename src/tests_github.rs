@@ -138,6 +138,7 @@ fn r(id: u64, name: &str) -> Repo {
         url: String::new(),
         about: String::new(),
         lang: String::new(),
+        moved: String::new(),
     }
 }
 

@@ -37,6 +37,11 @@ pub struct Entry {
     pub gone: Option<i64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// What `repo.moved` said when it was last looked at in full, and when.
+    #[serde(default)]
+    pub seen: String,
+    #[serde(default)]
+    pub full: i64,
 }
 
 /// All repositories ever seen, by GitHub's own number, which survives renaming.
@@ -80,6 +85,8 @@ impl Shelf {
                         good: 0,
                         gone: None,
                         error: None,
+                        seen: String::new(),
+                        full: 0,
                     },
                 );
             }
@@ -99,6 +106,12 @@ impl Shelf {
             }
         }
         self.keep(i)
+    }
+
+    /// Whether this Mac knows it, and the last proof had nothing to say.
+    pub fn whole(&self, e: &Entry) -> bool {
+        let dir = self.0.join(&e.path);
+        dir.join(MARKS).exists() && !dir.join("code.git").join(crate::mirror::AGAIN).exists()
     }
 
     /// The news of one repository, below `out`: what goes into the vault, and
