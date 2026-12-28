@@ -1,0 +1,9 @@
+target/
+dist/
+.DS_Store
+art/out/
+.env
+.env.*
+!.env.example
+
+art/out/

@@ -1,0 +1,54 @@
+[package]
+name = "twingit"
+version = "0.1.0"
+edition = "2021"
+description = "Backs up every GitHub account you have, encrypted, to storage you own. Free, open source, for Mac, in Rust."
+authors = ["Sachin Sharma <https://sachinsharma.dev>"]
+license = "Apache-2.0"
+publish = false
+
+[lib]
+name = "twingit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "twingit"
+path = "src/main.rs"
+
+[dependencies]
+# The vault: restic's open format. Pinned, because its interface still changes.
+rustic_core = "=0.15.0"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+getrandom = "0.3"
+ureq = { version = "3", features = ["json"] }
+security-framework = "3"
+libc = "0.2"
+sha2 = "0.10"
+# macOS
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+objc2-web-kit = "0.3"
+objc2-service-management = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+base64 = "0.22"
+sha1 = "0.10"
+hmac = "0.12"
+qrcodegen = "1.8"
+objc2-av-foundation = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-image = "0.3"
+
+[profile.dev.package."*"]
+opt-level = 3
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
