@@ -773,6 +773,11 @@ fn free(dir: &Path, name: &str) -> PathBuf {
 pub fn run() {
     let mtm = MainThreadMarker::new().expect("starts on the main thread");
     let app = NSApplication::sharedApplication(mtm);
+    std::thread::spawn(|| {
+        if let Err(e) = daily::renew(&home()) {
+            eprintln!("{e}");
+        }
+    });
     let shots = cfg!(debug_assertions) && std::env::var_os("TWINGIT_SHOTS").is_some();
     // A test window never comes to the front and never takes typing.
     app.setActivationPolicy(if shots {

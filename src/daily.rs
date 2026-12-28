@@ -41,6 +41,48 @@ pub fn set(on: bool) -> Result<()> {
     })
 }
 
+/// macOS ties the automatic start to the exact program it was switched on with.
+/// After an update it no longer starts the new one, without a word. So every
+/// new program signs itself in again when its window opens.
+pub fn renew(home: &std::path::Path) -> Result<()> {
+    let me = std::env::current_exe()?;
+    // Only the installed app, never a test or a build.
+    if !me.starts_with("/Applications") || !Settings::read(home)?.daily {
+        return Ok(());
+    }
+    let made = std::fs::metadata(&me)?.modified()?;
+    let made = made
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), made.as_secs());
+    let file = home.join("starter");
+    if std::fs::read_to_string(&file).is_ok_and(|s| s == stamp) {
+        return Ok(());
+    }
+    // Switched off by the person in the settings of macOS: that stays.
+    if unsafe { service().status() == SMAppServiceStatus::RequiresApproval } {
+        return Ok(());
+    }
+    // Signing out would end a round that goes on.
+    while crate::run::busy(home) {
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    if on() {
+        set(false)?;
+    }
+    // macOS needs a moment to forget the old one.
+    let mut done = Ok(());
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_secs(1));
+        done = set(true);
+        if done.is_ok() {
+            std::fs::write(&file, &stamp)?;
+            break;
+        }
+    }
+    done
+}
+
 /// What each start by macOS does.
 pub fn look() -> Result<()> {
     let home = home();
