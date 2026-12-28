@@ -119,6 +119,57 @@ impl Drop for Turn {
     }
 }
 
+/// Whether a round goes on, here or in the program that macOS starts.
+pub fn busy(home: &Path) -> bool {
+    home.join("running").exists() && Turn::take(home).is_err()
+}
+
+/// A round nobody sees: it writes down where it is, for a window that opens
+/// in the meantime, and ends when that window asks for it.
+pub fn alone(home: &Path, secrets: &Secrets) -> Result<State> {
+    let (stop, over) = (AtomicBool::new(false), AtomicBool::new(false));
+    let _ = fs::remove_file(home.join("halt"));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !over.load(Ordering::Relaxed) {
+                if home.join("halt").exists() {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
+        });
+        let r = round(home, secrets, &stop, &|step| {
+            let _ = shelf::write(
+                &home.join("step"),
+                serde_json::json!(step).to_string().as_bytes(),
+            );
+        });
+        over.store(true, Ordering::Relaxed);
+        let _ = fs::remove_file(home.join("step"));
+        let _ = fs::remove_file(home.join("halt"));
+        r
+    })
+}
+
+/// Follows a round of another program until it ends.
+pub fn follow(home: &Path, stop: &AtomicBool, say: &dyn Fn(serde_json::Value)) {
+    let mut last = vec![];
+    while busy(home) {
+        if stop.load(Ordering::Relaxed) {
+            let _ = fs::write(home.join("halt"), "");
+        }
+        if let Ok(b) = fs::read(home.join("step")) {
+            if b != last {
+                if let Ok(v) = serde_json::from_slice(&b) {
+                    say(v);
+                }
+                last = b;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+}
+
 pub fn today(now: i64) -> String {
     let t = Timestamp::from_second(now).unwrap_or_default();
     TimeZone::system()

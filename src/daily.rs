@@ -2,7 +2,7 @@
 //! when nothing is due we end at once, so nothing waits in memory.
 
 use crate::error::fail;
-use crate::run::{due, round, State};
+use crate::run::{alone, due, round, State};
 use crate::settings::{home, Settings};
 use crate::{keychain, now, Error, Result};
 use objc2::AnyThread;
@@ -44,7 +44,9 @@ pub fn set(on: bool) -> Result<()> {
 /// What each start by macOS does.
 pub fn look() -> Result<()> {
     let home = home();
-    if !Settings::read(&home)?.daily || !due(&home, now()) {
+    // The first copy is large. The person starts it and sees it.
+    let first = State::read(&home).last == 0;
+    if first || !Settings::read(&home)?.daily || !due(&home, now()) {
         return Ok(());
     }
     // After a round that did not work, an hour of peace.
@@ -62,7 +64,7 @@ pub fn look() -> Result<()> {
         std::thread::sleep(Duration::from_secs(300 - up));
     }
     let _ = std::fs::write(&tried, "");
-    let r = round(&home, &keychain::get, &AtomicBool::new(false), &|_| {});
+    let r = alone(&home, &keychain::get);
     if r.is_ok() && !due(&home, now()) {
         let _ = std::fs::remove_file(&tried);
     }

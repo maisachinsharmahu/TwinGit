@@ -564,3 +564,40 @@ fn the_working_copies_move() {
     assert!(e.0.contains("not connected"), "{}", e.0);
     assert!(!to.exists());
 }
+
+#[test]
+fn a_window_follows_and_stops_a_round_of_macos() {
+    let l = Life::new("follow");
+    l.make(1, "app");
+    l.make(2, "site");
+    let (home, key) = (l.home(), l.key.clone());
+    // Slow at the start of every account, so that there is something to follow.
+    let secrets = move |n: &str| {
+        if n != KEY {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+        }
+        Ok(Some(if n == KEY {
+            key.clone()
+        } else {
+            "token".into()
+        }))
+    };
+    let seen = Mutex::new(vec![]);
+    std::thread::scope(|s| {
+        let work = s.spawn(|| crate::run::alone(&home, &secrets));
+        while !crate::run::busy(&home) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let stop = AtomicBool::new(false);
+        crate::run::follow(&home, &stop, &|v| {
+            seen.lock().unwrap().push(v["step"].clone());
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
+        assert_eq!(work.join().unwrap().unwrap_err().0, "Stopped.");
+    });
+    assert!(!seen.lock().unwrap().is_empty());
+    assert!(!home.join("halt").exists() && !home.join("step").exists());
+    assert!(!crate::run::busy(&home) && State::read(&home).last == 0);
+    // Afterwards everything works as always.
+    assert!(l.go().unwrap().last > 0);
+}

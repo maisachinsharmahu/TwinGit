@@ -269,7 +269,7 @@ fn everything(home: &Path) -> Result<Value> {
         "places": places, "twin": twin, "accounts": accounts, "folders": set.folders, "found": state.found,
         "rescues": state.rescues, "daily": set.daily, "when": set.when,
         "next": set.when.moments(now(), &TimeZone::system()).1, "keyNoted": set.key_noted,
-        "running": RUNNING.load(SeqCst), "shelf": set.shelf(home),
+        "running": RUNNING.load(SeqCst) || crate::run::busy(home), "shelf": set.shelf(home),
         "github": signin::client().is_some(), "google": google::client().is_some(),
         "git": Path::new("/Library/Developer/CommandLineTools/usr/bin/git").exists()
             || Path::new("/Applications/Xcode.app").exists(),
@@ -661,7 +661,13 @@ fn command(v: &Value) -> Result<Value> {
                 return fail("A backup is already running.");
             }
             STOP.store(false, SeqCst);
-            let r = round(&home, &keychain::get, &STOP, &|s| send("step", &json!(s)));
+            let r = if crate::run::busy(&home) {
+                // macOS has started one: show that one.
+                crate::run::follow(&home, &STOP, &|s| send("step", &s));
+                Ok(())
+            } else {
+                round(&home, &keychain::get, &STOP, &|s| send("step", &json!(s))).map(|_| ())
+            };
             RUNNING.store(false, SeqCst);
             r?;
             everything(&home)

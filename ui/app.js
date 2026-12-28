@@ -140,6 +140,8 @@ async function load(s) {
   if (app.s.repos.length) app.call("map").then(m => { app.map = m; if (app.tab === "home" && ready()) draw(); }, () => {});
   if (!ready() && !app.gh) app.call("gh").then(g => { app.gh = g; app.chosen = new Set(g.accounts); draw(); app.call("gh-faces").then(f => { app.faces = f || {}; if (!ready()) draw(); }, () => {}); }, () => {});
   draw();
+  // One that macOS has started is shown like any other.
+  if (app.s.running && !app.busy) run();
 }
 const change = (cmd, more) => app.call(cmd, more).then(load, tell);
 function go(tab) {
