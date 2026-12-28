@@ -8,79 +8,119 @@ use crate::{keychain, now, Error, Result};
 use objc2::AnyThread;
 use objc2_foundation::NSString;
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-const PLIST: &str = "dev.sachinsharma.twingit.daily.plist";
 const DAY: i64 = 86_400;
+const LABEL: &str = "dev.sachinsharma.twingit.auto";
 
-fn service() -> objc2::rc::Retained<SMAppService> {
+/// Up to 0.2.2 macOS kept the starter itself (SMAppService). It ties that to
+/// one exact program, and without a certificate from Apple it blocks every
+/// update of it. A plain file in LaunchAgents starts whatever is installed.
+fn old() -> objc2::rc::Retained<SMAppService> {
     let _ = NSString::alloc;
-    unsafe { SMAppService::agentServiceWithPlistName(&NSString::from_str(PLIST)) }
+    let name = NSString::from_str("dev.sachinsharma.twingit.daily.plist");
+    unsafe { SMAppService::agentServiceWithPlistName(&name) }
 }
 
-/// Whether macOS will start us. The person can switch it off in the settings.
-pub fn on() -> bool {
-    unsafe { service().status() == SMAppServiceStatus::Enabled }
+fn file() -> Result<PathBuf> {
+    let h = std::env::var_os("HOME").ok_or(Error("There is no home folder.".into()))?;
+    let name = format!("{LABEL}.plist");
+    Ok(PathBuf::from(h).join("Library/LaunchAgents").join(name))
+}
+
+fn plist(me: &str) -> String {
+    let me = me
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key><string>{LABEL}</string>
+	<key>ProgramArguments</key><array><string>{me}</string><string>daily</string></array>
+	<key>AssociatedBundleIdentifiers</key><string>dev.sachinsharma.twingit</string>
+	<key>RunAtLoad</key><true/>
+	<key>StartInterval</key><integer>300</integer>
+	<key>ProcessType</key><string>Background</string>
+	<key>LowPriorityIO</key><true/>
+	<key>Nice</key><integer>10</integer>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn launchctl(args: &[&str]) -> Result<bool> {
+    let o = Command::new("/bin/launchctl").args(args).output()?;
+    Ok(o.status.success())
+}
+fn space() -> String {
+    format!("gui/{}", unsafe { libc::getuid() })
+}
+fn known() -> Result<bool> {
+    launchctl(&["print", &format!("{}/{LABEL}", space())])
 }
 
 pub fn set(on: bool) -> Result<()> {
-    let r = unsafe {
-        if on {
-            service().registerAndReturnError()
-        } else {
-            service().unregisterAndReturnError()
+    let to = file()?;
+    if !on {
+        if to.exists() {
+            std::fs::remove_file(&to)?;
         }
-    };
-    r.map_err(|e| {
-        Error(format!(
-            "macOS did not allow it: {}",
-            e.localizedDescription()
-        ))
-    })
+        if known()? {
+            launchctl(&["bootout", &format!("{}/{LABEL}", space())])?;
+        }
+        return Ok(());
+    }
+    let me = std::env::current_exe()?;
+    let me = me.to_string_lossy();
+    // Opened from the download, macOS runs it from a place that goes away.
+    if me.contains("/AppTranslocation/") || me.starts_with("/Volumes/TwinGit") {
+        return fail("Move TwinGit into Applications first, then open it from there.");
+    }
+    let text = plist(&me);
+    let same = std::fs::read_to_string(&to).is_ok_and(|t| t == text);
+    if same && known()? {
+        return Ok(());
+    }
+    if !same {
+        crate::shelf::write(&to, text.as_bytes())?;
+    }
+    if known()? {
+        launchctl(&["bootout", &format!("{}/{LABEL}", space())])?;
+    }
+    for _ in 0..10 {
+        if launchctl(&["bootstrap", &space(), &to.to_string_lossy()])? {
+            return Ok(());
+        }
+        // It may take a moment until the old one is gone.
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    fail("macOS did not allow the automatic start. Look in System Settings, General, Login Items.")
 }
 
-/// macOS ties the automatic start to the exact program it was switched on with.
-/// After an update it no longer starts the new one, without a word. So every
-/// new program signs itself in again when its window opens.
+/// When the window opens: the starter of older versions goes, ours is there.
 pub fn renew(home: &std::path::Path) -> Result<()> {
-    let me = std::env::current_exe()?;
     // Only the installed app, never a test or a build.
-    if !me.starts_with("/Applications") || !Settings::read(home)?.daily {
+    if !std::env::current_exe()?.starts_with("/Applications") {
         return Ok(());
     }
-    let made = std::fs::metadata(&me)?.modified()?;
-    let made = made
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let stamp = format!("{} {}", env!("CARGO_PKG_VERSION"), made.as_secs());
-    let file = home.join("starter");
-    if std::fs::read_to_string(&file).is_ok_and(|s| s == stamp) {
+    if unsafe { old().status() } != SMAppServiceStatus::NotRegistered {
+        let _ = unsafe { old().unregisterAndReturnError() };
+    }
+    if !Settings::read(home)?.daily {
         return Ok(());
     }
-    // Switched off by the person in the settings of macOS: that stays.
-    if unsafe { service().status() == SMAppServiceStatus::RequiresApproval } {
-        return Ok(());
-    }
-    // Signing out would end a round that goes on.
+    // Changing it would end a round that goes on.
     while crate::run::busy(home) {
         std::thread::sleep(Duration::from_secs(5));
     }
-    if on() {
-        set(false)?;
-    }
-    // macOS needs a moment to forget the old one.
-    let mut done = Ok(());
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_secs(1));
-        done = set(true);
-        if done.is_ok() {
-            std::fs::write(&file, &stamp)?;
-            break;
-        }
-    }
-    done
+    set(true)
 }
 
 /// What each start by macOS does.
@@ -198,5 +238,22 @@ pub fn command(args: &[String]) -> Result<()> {
             println!("twingit {}\n\n  run      back up now\n  status   when each account and place was last good\n  daily    what macOS starts every few minutes: runs when it is time", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_starter_is_a_right_file() {
+        let t = crate::tests::Temp::new("starter");
+        let f = t.0.join("a.plist");
+        std::fs::write(&f, super::plist("/Applications/A & <B>.app/x")).unwrap();
+        let o = std::process::Command::new("/usr/bin/plutil")
+            .args(["-extract", "ProgramArguments.0", "raw"])
+            .arg(&f)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(said.trim(), "/Applications/A & <B>.app/x");
     }
 }
