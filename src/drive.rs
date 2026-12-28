@@ -15,6 +15,7 @@ use rustic_core::{
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 use ureq::http::Response;
@@ -378,13 +379,16 @@ impl Drive {
                 Err(e) => return Err(e),
             };
             if a.status().as_u16() != 308 {
+                SENT.fetch_add((all.len() - from) as u64, Ordering::Relaxed);
                 return a.into_body().read_json().map_err(offline);
             }
             let got = a
                 .headers()
                 .get("range")
                 .and_then(|r| r.to_str().ok()?.rsplit('-').next()?.parse::<usize>().ok());
-            from = got.map_or(0, |n| n + 1).min(all.len());
+            let next = got.map_or(0, |n| n + 1).min(all.len());
+            SENT.fetch_add(next.saturating_sub(from) as u64, Ordering::Relaxed);
+            from = next;
         }
     }
 
@@ -473,6 +477,9 @@ impl ReadBackend for Drive {
         self.download(t, id, Some((from, len))).map_err(up)
     }
 }
+
+/// Bytes that went up since the start, for the person who waits.
+pub static SENT: AtomicU64 = AtomicU64::new(0);
 
 impl WriteBackend for Drive {
     fn write_bytes(&self, t: FileType, id: &Id, _: bool, content: BytesList) -> RusticResult<()> {

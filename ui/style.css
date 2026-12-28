@@ -224,7 +224,7 @@ code { font-family: Mono; font-size: 12.5px; background: var(--up); padding: 3px
 /* Dialogs */
 .veil { -webkit-user-select: none; cursor: default; position: fixed; inset: 0; background: light-dark(#1218264d, #04060ba8); display: grid; place-items: center; z-index: 5; animation: fade .16s; }
 .box { width: min(500px, 92vw); background: var(--card); border-radius: 18px; padding: 26px 28px 22px; box-shadow: 0 28px 80px #0007, inset 0 0 0 1px var(--line); animation: open .26s var(--ease); }
-.box h2 { font-size: 18px; margin-top: 12px; } .box > p { color: var(--soft); margin-top: 4px; text-wrap: pretty; } .box .field { margin-top: 16px; height: 42px; font-family: Mono; }
+.box h2 { font-size: 18px; margin-top: 12px; } .box > p { color: var(--soft); margin-top: 4px; text-wrap: pretty; overflow-wrap: anywhere; } .box .field { margin-top: 16px; height: 42px; font-family: Mono; }
 .box .foot { display: flex; gap: 10px; align-items: center; margin-top: 20px; } .say { color: var(--bad) !important; min-height: 21px; }
 
 /* Arriving */

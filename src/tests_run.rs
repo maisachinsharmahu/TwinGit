@@ -633,7 +633,11 @@ fn the_files_are_only_in_the_vault() {
 fn whole_copies_of_older_versions_go() {
     let l = Life::new("older");
     let app = l.make(1, "app");
-    let old = l.t.0.join("disk/TwinGit working copies");
+    // TWINGIT_OTHER_DISK=/Volumes/X has them on another disk, as with a real person.
+    let far = std::env::var_os("TWINGIT_OTHER_DISK").map(PathBuf::from);
+    let far = far.unwrap_or(l.t.0.clone()).join("twingit-other-disk");
+    let _ = fs::remove_dir_all(&far);
+    let old = far.join("TwinGit working copies");
     let dir = old.join("github.com/asha/app");
     fs::create_dir_all(&dir).unwrap();
     git(
@@ -656,6 +660,7 @@ fn whole_copies_of_older_versions_go() {
         s.places
     );
     assert!(!old.join("github.com").exists() && old.join("mine.txt").exists());
+    fs::remove_dir_all(&far).unwrap();
     assert_eq!(Settings::read(&l.home()).unwrap().shelf, None);
     let d = l.vault().days().unwrap();
     assert_eq!(d.len(), 2);
@@ -710,4 +715,30 @@ fn a_window_follows_and_stops_a_round_of_macos() {
     assert!(!crate::run::busy(&home) && State::read(&home).last == 0);
     // Afterwards everything works as always.
     assert!(l.go().unwrap().last > 0);
+}
+
+/// Learns from real whole copies, without a vault. By hand:
+/// `TWINGIT_OLD=/folder/of/copies cargo test --release real_older -- --ignored --nocapture`
+#[test]
+#[ignore = "needs whole copies of an older version"]
+fn real_older() {
+    let old = PathBuf::from(std::env::var("TWINGIT_OLD").unwrap());
+    let t = Temp::new("real-older");
+    let (mut n, mut names) = (0, 0);
+    for e in Shelf(old.clone()).index().unwrap().0.values() {
+        if e.good == 0 {
+            continue;
+        }
+        Shelf::learn(&old, e, &t.0).unwrap_or_else(|x| panic!("number {}: {x}", e.repo.id));
+        let look = |d: PathBuf| crate::mirror::Mirror {
+            dir: d.join(&e.path).join("code.git"),
+            url: String::new(),
+            token: None,
+        };
+        let known = look(t.0.join("known")).names().unwrap();
+        assert_eq!(known, look(old.clone()).names().unwrap());
+        n += 1;
+        names += known.lines().count();
+    }
+    println!("{n} learned with {names} names");
 }

@@ -61,6 +61,8 @@ pub struct Rescue {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "step", rename_all = "lowercase")]
 pub enum Step {
+    /// Whole copies of an older version move into the vault.
+    Older,
     Asking {
         account: String,
     },
@@ -260,10 +262,12 @@ pub fn round(
         waiting: vec![],
     };
     if store.base.is_none() {
-        say(Step::Saving {
-            place: main.clone(),
-        });
-        store.older(&set.shelf(home))?;
+        say(Step::Older);
+        if let Err(e) = store.older(&set.shelf(home)) {
+            state.places.get_mut(main).unwrap().error = Some(e.0.clone());
+            state.keep(home)?;
+            return Err(e);
+        }
     }
     let mut index = shelf.index()?;
 
@@ -678,6 +682,11 @@ impl Store<'_> {
             return Ok(());
         }
         for e in index.0.values() {
+            if e.good == 0 {
+                // It never came over whole. It is fetched like a new one.
+                shelf::clear(&[&old.join(&e.path)])?;
+                continue;
+            }
             Shelf::learn(old, e, self.out)?;
         }
         shelf::write(

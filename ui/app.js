@@ -184,8 +184,9 @@ app.refresh = () => { app.fresh = true; draw(); };
 function progress() {
   const b = app.busy, place = app.s.places.find(p => p.id === b.place);
   return {
-    text: { asking: `Asking GitHub about ${b.account}`, repo: b.name, mac: "Reading your projects", twin: `Copying ${b.name} to ${b.account}`, saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
+    text: { older: "Saving what is already here", asking: `Asking GitHub about ${b.account}`, repo: b.name, mac: "Reading your projects", twin: `Copying ${b.name} to ${b.account}`, saving: `Encrypting into ${place ? placeName(place) : "the vault"}`, proving: `Test restore: ${b.name}` }[b.step] || "Starting",
     small: ["repo", "twin"].includes(b.step) ? `${b.at} of ${b.of} repositories` : { asking: "Looking for changes", mac: ".env files and work not pushed", saving: "Only what is new", proving: "To be sure it can come back" }[b.step] || "",
+    sent: app.up ? `${app.up < 1e9 ? `${Math.round(app.up / 1e6)} MB` : `${(app.up / 1e9).toFixed(2)} GB`} sent to Google Drive` : "",
     part: { asking: 2, repo: 4 + 76 * b.at / (b.of || 1), mac: 82, saving: 86, twin: 88 + 7 * b.at / (b.of || 1), proving: 96 }[b.step] || 1,
   };
 }
@@ -195,11 +196,13 @@ function follow() {
   const p = progress(), set = (q, f) => document.querySelectorAll(q).forEach(f);
   set("#now", e => { e.textContent = p.text; });
   set(".hub h1", e => { e.textContent = p.text; });
-  set(".hub p", e => { e.textContent = p.small; });
+  set("#much", e => { e.textContent = p.sent || "The first copy takes longest. Later only changes are fetched."; });
+  set(".hub p", e => { e.textContent = ["saving", "older"].includes(app.busy.step) && p.sent || p.small; });
   set(".hub circle + circle", e => { e.style.strokeDashoffset = 100 - p.part; });
   set(".track i", e => { e.style.transform = `scaleX(${p.part / 100})`; });
   set(".flow", e => e.classList.toggle("back", app.busy.step === "proving"));
 }
+app.sent = n => { app.up = n; follow(); };
 app.step = b => {
   const was = app.busy;
   app.busy = b;
@@ -208,6 +211,7 @@ app.step = b => {
 async function run() {
   if (app.busy) return;
   app.busy = { step: "start" };
+  app.up = 0;
   draw();
   let wrong = null, s;
   try {
@@ -653,7 +657,7 @@ function keyParts(k) {
 }
 const check = () => ask("One check", "Type the last four letters of the key, from where you saved it.", "XXXX", "Done", async t => { const s = await app.call("key-noted", { last: t }); close(); load(s); });
 function stepRun() {
-  if (app.busy) return [h("h2.cut", { id: "now" }), h("p", {}, "The first copy takes longest. Later only changes are fetched."), h("div.track", {}, h("i")), h("div.foot", {}, h("button.may", { onclick: () => app.call("stop") }, "Stop"))];
+  if (app.busy) return [h("h2.cut", { id: "now" }), h("p", { id: "much" }), h("div.track", {}, h("i")), h("div.foot", {}, h("button.may", { onclick: () => app.call("stop") }, "Stop"))];
   return [h("h2", {}, ""), h("p", {}, "It starts by itself, does its work and closes. Every day only what is new goes into your backup. No copy of your code stays on this Mac."), times(),
     h("div.foot", {}, h("button.do.large", { onclick: run }, "Make the first copy"))];
 }

@@ -643,6 +643,18 @@ fn command(v: &Value) -> Result<Value> {
                 return fail("A backup is already running.");
             }
             STOP.store(false, SeqCst);
+            crate::drive::SENT.store(0, SeqCst);
+            std::thread::spawn(|| {
+                let mut last = 0;
+                while RUNNING.load(SeqCst) {
+                    let n = crate::drive::SENT.load(SeqCst);
+                    if n != last {
+                        send("sent", &json!(n));
+                        last = n;
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+            });
             let r = if crate::run::busy(&home) {
                 // macOS has started one: show that one.
                 crate::run::follow(&home, &STOP, &|s| send("step", &s));

@@ -233,11 +233,29 @@ impl Mirror {
                 .filter(|(t, _)| ["commit", "tag"].contains(t))
                 .map(|(_, h)| h),
         );
-        let to = self.dir.join("objects/pack/pack");
-        full.feed(
-            &["pack-objects", "--quiet", &to.to_string_lossy()],
-            list.into_iter().fold(String::new(), |s, h| s + h + "\n"),
-        )?;
+        // Through a pipe: the two may lie on different disks, and git moves
+        // its files only within one.
+        let mut from = full
+            .git()
+            .args(["pack-objects", "--quiet", "--stdout"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let mut to = from.stdin.take().unwrap();
+        let list = list.into_iter().fold(String::new(), |s, h| s + h + "\n");
+        let w = std::thread::spawn(move || to.write_all(list.as_bytes()));
+        let here = self
+            .git()
+            .args(["index-pack", "--stdin"])
+            .stdin(from.stdout.take().unwrap())
+            .output()?;
+        let _ = w.join();
+        for o in [from.wait_with_output()?, here] {
+            if !o.status.success() {
+                return Err(said(&String::from_utf8_lossy(&o.stderr)));
+            }
+        }
         Ok(())
     }
 
